@@ -1,0 +1,29 @@
+# supabase_app_distribution
+
+> Firebase App Distribution style updates for Android Flutter apps, hosted on Supabase Storage. A command-line publisher builds the release APK, bumps the build number and uploads it with a JSON manifest to a public bucket; the app reads the manifest, downloads the APK, checks its SHA-256 and opens the Android installer. Depends on `supabase` (the pure Dart client). Flutter 3.32 or later; Android only.
+
+Install with `flutter pub add supabase_app_distribution` and import `package:supabase_app_distribution/supabase_app_distribution.dart`. Key facts:
+
+- The database side is one re-runnable SQL file, `supabase/app_distribution.sql`, run once in the SQL editor or as a migration. It creates the public bucket (`downloads_app` by default) and the `app_distribution_publishers` table, whose users are the only ones the Storage policies let write to the bucket. `dart run supabase_app_distribution init` copies it into the app's `supabase/migrations/`.
+- Publishing: `dart run supabase_app_distribution` in the app's root. It reads `SUPABASE_URL` plus either a publisher login (`SUPABASE_ANON_KEY`, `SUPABASE_PUBLISHER_EMAIL`, `SUPABASE_PUBLISHER_PASSWORD`), which respects RLS, or `SUPABASE_SERVICE_ROLE_KEY`, which bypasses RLS on the whole database, from `.env` or the environment.
+- The build: `flutter build apk --release`, or the `build_command:` in a `supabase_app_distribution:` section of the app's `pubspec.yaml`, with `apk_path:` saying where the APK lands. The publisher bumps the build number in `pubspec.yaml` when it is not above the published one; the semver is edited by hand.
+- Signing lock: the publisher refuses an APK whose signing certificate differs from `signingCertSha256` in the published manifest, because Android refuses to install an update signed with another key.
+- The bucket is `downloads_app` unless `bucket:` in the pubspec section or `--bucket` says otherwise.
+- Storage layout: `<folder>/latest.json` is the pointer apps read, overwritten on every publish; each version keeps `<folder>/<semver>/release.json` and `<folder>/<semver>/app-release.apk`. `<folder>` defaults to the Android application id.
+- The manifest (`ReleaseManifest`): `semver`, `build` (the Android `versionCode`), `url`, `sha256`, `sizeBytes`, `publishedAt`, `notes`, `minSupportedBuild` and `signingCertSha256`. `build` decides which release is newer, never the semver.
+- In the app: `SupabaseAppDistribution(Supabase.instance.client)` needs no configuration; the bucket defaults to `downloads_app` and the folder to the app's own application id. It downloads the APK, refuses it when the SHA-256 does not match, and opens the system installer, asking for the "install unknown apps" permission when needed. A drop-in widget does all of it.
+- A forced update is `minSupportedBuild`: an installed build below it must update before the app can be used. There is no `mandatory` field.
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/README.md): The tour: install, set up Supabase, publish, update from the app
+- [SQL setup](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/supabase/app_distribution.sql): The bucket, the publishers table and the Storage policies
+
+## Package
+
+- [pub.dev](https://pub.dev/packages/supabase_app_distribution): Versions, install instructions, score
+- [API reference](https://pub.dev/documentation/supabase_app_distribution/latest/): Generated dartdoc for every public class and method
+
+## Optional
+
+- [Changelog](https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/CHANGELOG.md): Every release
