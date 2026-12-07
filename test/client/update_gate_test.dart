@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+// shortcut: Flutter 3.50 deprecates this import for package:material_ui,
+// which the older Flutter versions this package supports lack; switch
+// when the minimum Flutter ships it.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
