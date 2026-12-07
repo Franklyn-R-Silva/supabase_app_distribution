@@ -1,0 +1,202 @@
+# In-app updates
+
+An Android app that already uses Supabase updates itself from Supabase
+Storage: it reads the `latest.json` the publisher wrote, downloads the APK,
+checks its size and SHA-256, and hands it to Android's installer.
+
+## Setup
+
+```yaml
+dependencies:
+  supabase_app_distribution: ^0.1.0
+```
+
+```dart
+final updates = SupabaseAppDistribution(Supabase.instance.client);
+
+MaterialApp(
+  // In the builder, the gate covers every route of the app.
+  builder: (context, child) => UpdateGate(distribution: updates, child: child!),
+  home: const HomePage(),
+);
+```
+
+That is all: no change to `AndroidManifest.xml`, no state management. The
+plugin's manifest adds what it needs (see [Android](#android)).
+
+## Where releases are read from
+
+By default the app reads `downloads_app/<application id>/latest.json`, the
+same place the publisher writes to by default, so neither side needs
+configuration.
+
+`bucket` and `folder` are constructor parameters, used for every request.
+Pass the values the publisher used when they differ, for example when each
+flavor publishes to its own folder:
+
+```dart
+final updates = SupabaseAppDistribution(
+  Supabase.instance.client,
+  bucket: 'releases',
+  folder: const String.fromEnvironment('FLAVOR') == 'staging'
+      ? 'acme-staging'
+      : 'acme',
+);
+// Reads releases/acme-staging/latest.json in a staging build.
+```
+
+The default folder is the real application id, including an
+`applicationIdSuffix`, so flavors with distinct ids are already apart.
+
+## What the user sees
+
+`UpdateGate` checks when the app starts and every time it returns to the
+foreground.
+
+- **Optional update**: a banner below the app with the version, size, notes,
+  "Update" and "Not now". "Not now" hides it until a newer release or the next
+  start. While downloading, the banner shows the progress.
+- **Required update**: when `release.isRequiredFor(installedBuild)` is true,
+  that is, the installed build is below the release's `minSupportedBuild` (the
+  publisher's `--mandatory` sets it), the app is replaced by a screen that
+  cannot be dismissed. Back leaves the app instead of entering it.
+- **Failures**: an automatic check that fails (no signal, server down) stays
+  silent and is retried on the next resume. A failed download or install shows
+  why, and "Try again".
+
+The UI uses the app's Material theme, announces progress and failures to
+screen readers, and reflows with large text.
+
+### Texts
+
+Every text has an English default and can be replaced, for example with the
+app's localizations:
+
+```dart
+UpdateGate(
+  distribution: updates,
+  texts: UpdateTexts(
+    available: (r) => 'New version ${r.semver}',
+    requiredTitle: 'Please update',
+    requiredBody: (r) => 'Install version ${r.semver} to continue.',
+    update: 'Install',
+    later: 'Later',
+    downloading: (percent) =>
+        percent == null ? 'Downloading…' : 'Downloading… $percent%',
+    installing: 'Installing…',
+    retry: 'Retry',
+    error: (e) => e is UpdateException ? e.message : 'Something went wrong.',
+  ),
+  child: child!,
+)
+```
+
+## Without the widget
+
+```dart
+final release = await updates.checkForUpdate(); // null: up to date or not Android
+if (release != null) {
+  final required = release.isRequiredFor(await updates.installedBuild());
+  final apk = await updates.download(
+    release,
+    onProgress: (received, total) => print('$received / $total'),
+  );
+  await updates.install(apk);
+}
+```
+
+`download` streams to the app's private cache, rejects a file whose size or
+SHA-256 differs from the manifest, and reuses an intact APK already
+downloaded. `install` may never return: a silent update ends the process.
+
+Failures are `UpdateException`s; `failure` says who can fix them:
+
+| `UpdateFailure` | Meaning | Fix |
+| --- | --- | --- |
+| `network` | No connection, timeout or server error | Try again later |
+| `invalidManifest` | `latest.json` is not a release manifest | Publish again |
+| `apkUnavailable` | The manifest points at an APK the server refuses (4xx) | Publish again |
+| `corrupted` | The download does not match the manifest | Try again |
+| `signatureMismatch` | The APK is signed with another key | Uninstall and install by hand |
+| `installFailed` | Android refused it (storage, cancelled, …) | See the message |
+
+When nothing is published yet, `checkForUpdate` returns `null`, not an error.
+A bucket that does not exist is an error.
+
+## Android
+
+The plugin's manifest is merged into the app's:
+
+- `INTERNET`;
+- `REQUEST_INSTALL_PACKAGES`, to start an installation;
+- `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, for silent updates (below);
+- a receiver for `MY_PACKAGE_REPLACED`, to reopen the app after its update.
+
+There is no `FileProvider`: the APK is written into a `PackageInstaller`
+session by the app itself, not opened by another app through a URI.
+
+### Silent updates
+
+`ACTION_VIEW` on an APK, what most OTA plugins do, always shows the system's
+confirmation. A `PackageInstaller` session can skip it, on Android 12+, when
+all of these hold; otherwise Android shows its confirmation, and the update
+still works:
+
+- the user allowed **Install unknown apps** for this app;
+- the app declares `UPDATE_PACKAGES_WITHOUT_USER_ACTION` (the plugin does);
+- the app's `targetSdk` is recent enough (the floor rises with each Android
+  release: 34+ on Android 16);
+- the new APK is signed with the same key.
+
+"Install unknown apps" can only be granted by the user, or when provisioning
+the device:
+
+```sh
+adb shell appops set <application id> REQUEST_INSTALL_PACKAGES allow
+```
+
+From the app, `canRequestInstalls()` tells whether it is allowed and
+`openInstallSettings()` opens the setting and answers when the user returns;
+a settings screen can offer it so later updates are silent.
+
+To always ask the user, remove the permission in the app's manifest:
+
+```xml
+<uses-permission
+    android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"
+    tools:node="remove" />
+```
+
+### Reopening after the update
+
+Android ends the app to replace it. The plugin then posts a "tap to open"
+notification and tries to open the app; Android 10+ only allows the latter
+when the app holds **Display over other apps**, which the app has to declare
+(`SYSTEM_ALERT_WINDOW`) and the user, or `adb shell appops set <application id>
+SYSTEM_ALERT_WINDOW allow`, has to grant. On Android 13+ the notification
+needs the app's `POST_NOTIFICATIONS` permission. Only an update started by the
+app reopens it; `flutter run` or an APK installed by hand do not.
+
+The notification's texts are Android string resources
+(`supabase_app_distribution_channel`, `supabase_app_distribution_updated`,
+`supabase_app_distribution_tap_to_open`) and its icon is the drawable
+`supabase_app_distribution_notification`; define the same names in the app to
+translate or replace them.
+
+### Signing key
+
+Android only replaces an app with an APK signed by the same key. With another
+key the install fails with `signatureMismatch`, and no update can fix it: each
+user has to uninstall the app and install the new version by hand. Keep the
+release keystore safe.
+
+### Google Play
+
+Google Play does not allow an app it distributes to update itself by other
+means, and restricts `REQUEST_INSTALL_PACKAGES`. This package is for apps
+distributed outside Play, such as company apps and sideloaded builds.
+
+## Other platforms
+
+On iOS, web and desktop, `checkForUpdate` returns `null` without touching the
+network, and `UpdateGate` shows only the app.
