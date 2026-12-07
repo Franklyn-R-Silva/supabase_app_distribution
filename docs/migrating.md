@@ -61,21 +61,39 @@ The new releases go to:
 <bucket>/<folder>/<semver>/app-release.apk
 ```
 
-The one rule: **never touch a file the old checker reads.** In particular,
-the two must not share a `latest.json`. Whichever writes it last breaks the
-other's devices.
+The one rule: **never overwrite a file the old checker reads with one it
+cannot read.** If its manifest has another format, the two must not share a
+`latest.json`: whichever writes it last breaks the other's devices.
 
 - **A new bucket** is the simple choice. Keep the default, `downloads_app`,
   and the default folder, the application id. Nothing can collide.
 - **The old bucket** works too. Set `bucket:` in `pubspec.yaml`, and run the
   SQL with that name (`dart run supabase_app_distribution init` writes it
-  in). Then choose a `folder:` the old script does not use. Two warnings:
+  in). Then choose a `folder:` the old script does not use, or reuse its
+  folder under the rule above (see below). Two warnings:
   - The SQL makes the bucket public. If it holds anything private today,
     use a new bucket.
   - The SQL adds its policies to the ones you have. A broad one, such as
     "any signed-in user may upload", still lets every user write here.
     [Supabase setup](supabase-setup.md#other-policies-on-storageobjects)
     shows how to list them.
+
+### Reusing a folder an older publisher wrote
+
+When the old manifest already has `semver`, `build`, `url` and `sha256`, this
+package reads it, and the folder can look ready to reuse. Check the
+forced-update floor first. This package reads it only from
+`minSupportedBuild`. A floor the old publisher kept under another key, or as
+a flag on its latest release, is invisible to it, even when every other field
+matches. The first publish here would then drop the floor, and devices below
+it would get an update they can postpone. Pass the floor on that first
+publish:
+
+```sh
+dart run supabase_app_distribution --min-build 37
+```
+
+From then on the publisher carries it over by itself.
 
 Whatever you choose, the app must read the same place. Pass any value that
 is not a default:
@@ -170,7 +188,10 @@ never lowers `minSupportedBuild`, so a forced update stays forced.
 ## Checklist
 
 - [ ] SQL run, publisher added, keys in `.env` or the environment
-- [ ] Bucket and folder chosen; no file the old checker reads is touched
+- [ ] Bucket and folder chosen; no file the old checker reads is overwritten
+      with one it cannot read
+- [ ] Reusing a folder: the old forced-update floor passed with
+      `--min-build` on the first publish
 - [ ] The app passes the same bucket and folder, when not the defaults
 - [ ] `signing_sha256` set to the old releases' key
 - [ ] The build number above the highest one published

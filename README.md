@@ -53,13 +53,17 @@ publishers, and only those publishers may write to the bucket.
 
 ### 3. Add a publisher
 
-Create the user in Authentication > Users, then:
+The publisher signs in as an ordinary user of the project, so the person signs
+up first (or you create the user in Authentication > Users). Then add the
+account:
 
 ```sql
-insert into public.app_distribution_publishers (email) values ('someone@example.com');
+insert into public.app_distribution_publishers (user_id)
+select id from auth.users where email = lower('someone@example.com');
 ```
 
-The e-mail must be lower case. Revoking is one `delete` on the same table.
+`INSERT 0 0` means no account has that e-mail yet. Revoking is one `delete`
+from the same table.
 
 ### 4. Put the keys in `.env`
 
