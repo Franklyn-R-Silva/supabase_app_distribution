@@ -1,0 +1,747 @@
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:crypto/crypto.dart';
+
+import '../release_manifest.dart';
+import 'project.dart';
+import 'signing.dart';
+import 'storage.dart';
+
+/// Runs a command, such as the build; returns its exit code.
+typedef CommandRunner =
+    Future<int> Function(String executable, List<String> arguments);
+
+/// Where `flutter build apk --release` leaves the APK.
+const String defaultApkPath = 'build/app/outputs/flutter-apk/app-release.apk';
+
+const _flags = {
+  '--dry-run',
+  '--no-build',
+  '--mandatory',
+  '--allow-new-signing-key',
+  '--help',
+};
+const _options = {'--apk', '--notes', '--min-build', '--bucket'};
+
+/// The usage printed by `--help`.
+const String usage = '''
+Builds, versions and publishes the Android release APK to Supabase Storage.
+
+Usage, from the root of the Flutter app:
+  dart run supabase_app_distribution [options]   build and publish
+  dart run supabase_app_distribution init        set up the bucket and the SQL
+
+Options:
+  --dry-run                Check and print everything; build, edit and upload
+                           nothing.
+  --no-build               Publish the APK already built (no build bump).
+  --apk <path>             Publish this APK (implies --no-build).
+  --notes <text>           Release notes (default: the CHANGELOG.md section of
+                           the version).
+  --mandatory              Every older build must update (minSupportedBuild =
+                           this build).
+  --min-build <n>          Builds below n must update.
+  --bucket <name>          Storage bucket (default: downloads_app).
+  --allow-new-signing-key  Publish an APK signed with another key: every
+                           installed app has to be reinstalled by hand.
+  -h, --help               This help.
+
+Settings (environment variables, or .env in the app root):
+  SUPABASE_URL
+  SUPABASE_ANON_KEY, SUPABASE_PUBLISHER_EMAIL, SUPABASE_PUBLISHER_PASSWORD
+  or SUPABASE_SERVICE_ROLE_KEY
+
+Optional, in pubspec.yaml:
+  supabase_app_distribution:
+    bucket: downloads_app
+    folder: com.example.app     # default: the Android applicationId
+    signing_sha256: <sha-256>   # default: the key of the published release
+    build_command: flutter build apk --release
+    apk_path: build/app/outputs/flutter-apk/app-release.apk
+
+Docs: https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md
+''';
+
+/// Splits [args] into the command, flags and options, refusing anything
+/// unknown: a typo such as `--dryrun` must not publish for real.
+({String? command, Set<String> flags, Map<String, String> options})
+parseArguments(List<String> args) {
+  String? command;
+  final flags = <String>{};
+  final options = <String, String>{};
+  for (var i = 0; i < args.length; i++) {
+    final arg = args[i];
+    if (arg == '-h') {
+      flags.add('--help');
+    } else if (!arg.startsWith('--')) {
+      if (command != null || arg != 'init') {
+        throw FormatException('Unexpected argument "$arg".');
+      }
+      command = arg;
+    } else {
+      final eq = arg.indexOf('=');
+      final name = eq < 0 ? arg : arg.substring(0, eq);
+      if (eq < 0 && _flags.contains(name)) {
+        flags.add(name);
+      } else if (!_options.contains(name)) {
+        throw FormatException('Unknown option "$name".');
+      } else if (eq >= 0) {
+        options[name] = arg.substring(eq + 1);
+      } else if (i + 1 < args.length) {
+        options[name] = args[++i];
+      } else {
+        throw FormatException('$name needs a value.');
+      }
+    }
+  }
+  if (command == 'init') {
+    final extra = [
+      ...flags.where((f) => f != '--help'),
+      ...options.keys.where((o) => o != '--bucket'),
+    ];
+    if (extra.isNotEmpty) {
+      throw FormatException('init does not take ${extra.join(', ')}.');
+    }
+  }
+  return (command: command, flags: flags, options: options);
+}
+
+/// `dart run supabase_app_distribution`: publishes the app at [root], or sets
+/// it up with `init`.
+class Publisher {
+  /// A publisher for the app at [root] (default: the current directory).
+  ///
+  /// The other parameters replace the real environment, output, build
+  /// ([runCommand]), apksigner ([signingCert]) and package location
+  /// ([packageRoot]) in tests.
+  Publisher({
+    String? root,
+    Map<String, String>? environment,
+    StringSink? out,
+    StringSink? err,
+    CommandRunner? runCommand,
+    Future<String> Function(File apk)? signingCert,
+    String? packageRoot,
+  }) : root = root ?? Directory.current.path,
+       environment = environment ?? Platform.environment,
+       out = out ?? stdout,
+       err = err ?? stderr,
+       _run = runCommand ?? _runInherited,
+       _signingCert = signingCert,
+       _packageRoot = packageRoot;
+
+  /// The root of the Flutter app.
+  final String root;
+
+  /// The environment variables, which win over `.env`.
+  final Map<String, String> environment;
+
+  /// Where progress goes.
+  final StringSink out;
+
+  /// Where errors go.
+  final StringSink err;
+
+  final CommandRunner _run;
+  final Future<String> Function(File apk)? _signingCert;
+  final String? _packageRoot;
+
+  /// Runs the command line; returns the exit code.
+  Future<int> run(List<String> args) async {
+    final ({String? command, Set<String> flags, Map<String, String> options})
+    parsed;
+    try {
+      parsed = parseArguments(args);
+    } on FormatException catch (e) {
+      err.writeln('${e.message}\nRun with --help for the usage.');
+      return 64;
+    }
+    if (parsed.flags.contains('--help')) {
+      out.write(usage);
+      return 0;
+    }
+    try {
+      if (parsed.command == 'init') {
+        await _init(parsed.options);
+      } else {
+        await _publish(parsed.flags, parsed.options);
+      }
+      return 0;
+    } on PublishException catch (e) {
+      err.writeln('\nerror: ${e.message}');
+      return 1;
+    }
+  }
+
+  Future<void> _publish(Set<String> flags, Map<String, String> options) async {
+    final dryRun = flags.contains('--dry-run');
+    final building = !flags.contains('--no-build') && options['--apk'] == null;
+    final app = _loadApp(options);
+    final folder = app.config['folder'] ?? _applicationId();
+    _checkName(folder, 'folder', allowSlash: true);
+    final url = _url(app.settings, app.dotEnvKeys);
+    // Credentials are checked before the build: finding them missing after
+    // minutes of Gradle wastes the build. A dry run needs none.
+    final auth = dryRun ? null : chooseAuth(app.settings, app.dotEnvKeys);
+    final local = readPubspecVersion(app.pubspec);
+    final minBuild = _positiveInt(options['--min-build'], '--min-build');
+
+    final storage = Storage(url, app.bucket, out);
+    try {
+      final published = await _published(storage, folder);
+      final semver = local.semver;
+
+      // The version is settled before the build, so the APK carries it.
+      final buildNumber = nextBuild(
+        local: local.build,
+        published: published?.build,
+      );
+      if (buildNumber != local.build) {
+        if (!building) {
+          throw PublishException(
+            explainStaleBuild(
+              local: local.build,
+              published: published?.build,
+              publishedVersion: published?.version,
+            )!,
+          );
+        }
+        out.writeln(
+          'Build number: $buildNumber (pubspec.yaml has '
+          '${local.build ?? 'none'}, the published one is '
+          '${published?.build ?? 'none'}).',
+        );
+      }
+      if (published?.semver == semver) {
+        out.writeln(
+          'Note: $semver is already published; its folder gets build '
+          '$buildNumber.\nRaise the version in pubspec.yaml for a separate '
+          'release.',
+        );
+      }
+
+      // Also before the build: notes are what the update screen shows.
+      final notes = options['--notes'] ?? _changelogNotes(semver);
+
+      if (minBuild != null && minBuild > buildNumber) {
+        throw PublishException(
+          '--min-build $minBuild is above the build being published '
+          '($buildNumber).',
+        );
+      }
+      final requested = flags.contains('--mandatory') ? buildNumber : minBuild;
+      final minSupported = carryMinSupportedBuild(
+        requested: requested,
+        published: published?.minSupportedBuild,
+      );
+      if (minSupported != requested) {
+        out.writeln(
+          'minSupportedBuild stays at $minSupported as published: a later '
+          'release never lowers a forced update.',
+        );
+      }
+
+      if (auth != null) await _signIn(storage, auth, app.settings);
+
+      final apkPath =
+          options['--apk'] ?? app.config['apk_path'] ?? defaultApkPath;
+      final apk = File(File(apkPath).isAbsolute ? apkPath : '$root/$apkPath');
+      if (building) {
+        final command = app.config['build_command'];
+        final shown = command ?? 'flutter build apk --release';
+        if (dryRun) {
+          if (buildNumber != local.build) {
+            out.writeln(
+              'Would set the pubspec.yaml version to $semver+$buildNumber.',
+            );
+          }
+          out.writeln('Would run: $shown');
+        } else {
+          // Written only now, once every check before the build passed.
+          if (buildNumber != local.build) {
+            File('$root/pubspec.yaml').writeAsStringSync(
+              writePubspecVersion(app.pubspec, '$semver+$buildNumber'),
+            );
+            out.writeln('pubspec.yaml: version set to $semver+$buildNumber.');
+          }
+          out.writeln('\$ $shown');
+          final code = command == null
+              ? await _run('flutter', ['build', 'apk', '--release'])
+              : await _run(command, const []);
+          if (code != 0) {
+            throw PublishException(
+              'The build failed (exit $code); nothing was published.',
+            );
+          }
+          // Again after the build: a long build can outlive the token.
+          if (auth != null) await _signIn(storage, auth, app.settings);
+        }
+      }
+      if (!apk.existsSync()) {
+        if (dryRun && building) {
+          out.writeln(
+            'No APK at $apkPath yet: nothing more to check without building.\n'
+            '--dry-run: nothing was built, edited or uploaded.',
+          );
+          return;
+        }
+        throw PublishException(_missingApk(apk, apkPath, built: building));
+      }
+      if (dryRun && building) {
+        out.writeln(
+          'Checking the APK already at $apkPath; a real run builds a new one.',
+        );
+      } else if (!building &&
+          apk.statSync().modified.isBefore(
+            File('$root/pubspec.yaml').statSync().modified,
+          )) {
+        out.writeln(
+          'warning: the APK is older than pubspec.yaml; it may be the build '
+          'of a previous version.',
+        );
+      }
+
+      // Before any upload: an APK signed with the wrong key has no remote fix.
+      final cert = await _checkSigning(
+        apk,
+        app.config['signing_sha256'],
+        published,
+        allowNewKey: flags.contains('--allow-new-signing-key'),
+      );
+
+      final size = apk.lengthSync();
+      final digest = await sha256.bind(apk.openRead()).first;
+      final apkObject = StorageLayout.apk(folder, semver);
+      final manifest = ReleaseManifest(
+        semver: semver,
+        build: buildNumber,
+        url: storage.publicUrl(apkObject),
+        sha256: '$digest',
+        sizeBytes: size,
+        publishedAt: DateTime.now(),
+        notes: notes,
+        minSupportedBuild: minSupported,
+        signingCertSha256: cert,
+      );
+      final json = manifest.encode();
+      out
+        ..writeln('version  ${manifest.version}')
+        ..writeln('apk      $apkPath (${_mb(size)} MB)')
+        ..writeln('sha256   ${manifest.sha256}')
+        ..writeln('target   ${app.bucket}/$apkObject')
+        ..writeln(
+          '${StorageLayout.release(folder, semver)} and '
+          '${StorageLayout.latest(folder)}:',
+        )
+        ..writeln(json.trimRight().split('\n').map((l) => '  $l').join('\n'));
+      if (dryRun) {
+        out.writeln('--dry-run: nothing was built, edited or uploaded.');
+        return;
+      }
+
+      await storage.uploadApk(apkObject, apk);
+      // Before both manifests: release.json without its APK is junk, and
+      // latest.json without it sends every device to a missing file.
+      await storage.verifyApk(apkObject, size);
+      out.writeln('APK confirmed at its public URL.');
+      await storage.uploadText(
+        StorageLayout.release(folder, semver),
+        json,
+        'application/json',
+      );
+      // The pointer goes LAST: it is what sends the whole fleet after a file.
+      await storage.uploadText(
+        StorageLayout.latest(folder),
+        json,
+        'application/json',
+      );
+      out
+        ..writeln('Published ${manifest.version}.')
+        ..writeln('  ${manifest.url}')
+        ..writeln(
+          '  ${storage.publicUrl(StorageLayout.latest(folder))}   '
+          '<- what the app polls',
+        );
+    } finally {
+      storage.close();
+    }
+  }
+
+  /// The published manifest, or `null` before the first release.
+  ///
+  /// Unlike the scripts this replaces, an unreadable latest.json stops the
+  /// publish instead of only warning: it now carries the build number to
+  /// raise and the signing key to check.
+  Future<ReleaseManifest?> _published(Storage storage, String folder) async {
+    final path = StorageLayout.latest(folder);
+    final text = await storage.readPublic(path);
+    if (text == null) {
+      out.writeln(
+        'No release in ${storage.bucket}/$folder yet: first publish.',
+      );
+      return null;
+    }
+    try {
+      final published = ReleaseManifest.decode(text);
+      out.writeln('Published: ${published.version}');
+      return published;
+    } on FormatException catch (e) {
+      throw PublishException(
+        '${storage.publicUrl(path)} is not a valid manifest (${e.message})\n'
+        'Installed apps cannot read it either. Fix or delete it in Supabase '
+        'Studio and run again.',
+      );
+    }
+  }
+
+  Future<void> _signIn(
+    Storage storage,
+    AuthMode auth,
+    Map<String, String> settings,
+  ) async {
+    if (auth == AuthMode.serviceRole) {
+      storage.useServiceRole(settings['SUPABASE_SERVICE_ROLE_KEY']!);
+      return;
+    }
+    final email = settings['SUPABASE_PUBLISHER_EMAIL']!;
+    await storage.login(
+      anonKey: settings['SUPABASE_ANON_KEY']!,
+      email: email,
+      password: settings['SUPABASE_PUBLISHER_PASSWORD']!,
+    );
+    switch (await storage.isPublisher()) {
+      case true:
+        out.writeln('Signed in as $email (publisher).');
+      case false:
+        throw PublishException(
+          '$email is not a publisher. Ask an admin of the Supabase project to '
+          'run:\n'
+          "  insert into public.app_distribution_publishers (email) values ('$email');",
+        );
+      case null:
+        throw const PublishException(
+          'The SQL setup is not applied to this project '
+          '(rpc/app_distribution_is_publisher is missing).\n'
+          'Run `dart run supabase_app_distribution init` and apply the '
+          'migration it writes.',
+        );
+    }
+  }
+
+  /// The signing key to record in the manifest, after refusing one that
+  /// differs from the pinned key.
+  Future<String?> _checkSigning(
+    File apk,
+    String? configured,
+    ReleaseManifest? published, {
+    required bool allowNewKey,
+  }) async {
+    final pinSource = configured != null
+        ? 'signing_sha256 in pubspec.yaml'
+        : 'the published latest.json';
+    final pin = configured != null
+        ? normalizeFingerprint(configured)
+        : published?.signingCertSha256;
+    if (configured != null && pin!.length != 64) {
+      throw const PublishException(
+        'signing_sha256 in pubspec.yaml is not a SHA-256 (64 hex digits, '
+        'colons allowed).',
+      );
+    }
+    final String cert;
+    try {
+      cert =
+          await (_signingCert?.call(apk) ??
+              readSigningCert(apk, appRoot: root, environment: environment));
+    } on ApksignerUnavailable catch (e) {
+      // With a pin, an unchecked key could break every installed app with no
+      // remote fix: stop. Without one there is nothing to compare yet, so
+      // warn and let the next publish that can run apksigner record the key.
+      if (pin != null) {
+        throw PublishException(
+          '${e.message}\n\nThe signing key is pinned ($pinSource) and cannot '
+          'be checked without apksigner, so nothing was published.',
+        );
+      }
+      out.writeln(
+        'warning: ${e.message}\nThe signing key is not recorded; the next '
+        'publish that can run apksigner records it.',
+      );
+      return null;
+    }
+    if (pin == null) {
+      out.writeln(
+        'Signing key $cert recorded: later publishes refuse another.',
+      );
+      return cert;
+    }
+    final mismatch = explainSigningMismatch(
+      pinned: pin,
+      found: cert,
+      pinSource: pinSource,
+    );
+    if (mismatch == null) {
+      out.writeln('Signing key OK (${cert.substring(0, 16)}…).');
+    } else if (!allowNewKey) {
+      throw PublishException(mismatch);
+    } else {
+      out.writeln(
+        'warning: --allow-new-signing-key: publishing key $cert; apps signed '
+        'with the old key must be uninstalled and reinstalled by hand.'
+        '${configured != null ? '\nUpdate signing_sha256 in pubspec.yaml.' : ''}',
+      );
+    }
+    return cert;
+  }
+
+  String _changelogNotes(String semver) {
+    final changelog = File('$root/CHANGELOG.md');
+    final notes = changelog.existsSync()
+        ? notesFromChangelog(changelog.readAsStringSync(), semver)
+        : null;
+    if (notes != null) return notes;
+    throw PublishException(
+      'No release notes for $semver. Pass --notes "what changed", or add to '
+      'CHANGELOG.md a\n`## $semver` section with one `- item` per line.\n'
+      'The notes appear on the update screen: a release without them tells '
+      'no one why to install it.',
+    );
+  }
+
+  Future<void> _init(Map<String, String> options) async {
+    final app = _loadApp(options);
+    final packageRoot = _packageRoot ?? await _resolvePackageRoot();
+    final source = File('$packageRoot/supabase/app_distribution.sql');
+    if (!source.existsSync()) {
+      throw PublishException(
+        '${source.path} is missing: this copy of supabase_app_distribution '
+        'does not ship its SQL setup. Upgrade the package.',
+      );
+    }
+    final sql = sqlForBucket(
+      source.readAsStringSync(),
+      app.bucket,
+      StorageLayout.defaultBucket,
+    );
+    final migrations = Directory('$root/supabase/migrations');
+    final existing = migrations.existsSync()
+        ? migrations
+              .listSync()
+              .whereType<File>()
+              .where((f) => f.path.endsWith('_app_distribution.sql'))
+              .toList()
+        : const <File>[];
+    final String migration;
+    if (existing.isNotEmpty) {
+      migration = existing.first.path;
+      out.writeln('Already in place: $migration');
+    } else {
+      final t = DateTime.now().toUtc();
+      String two(int n) => '$n'.padLeft(2, '0');
+      migration =
+          'supabase/migrations/${t.year}${two(t.month)}${two(t.day)}'
+          '${two(t.hour)}${two(t.minute)}${two(t.second)}_app_distribution.sql';
+      File('$root/$migration')
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(sql);
+      out.writeln('Wrote $migration (bucket ${app.bucket}).');
+    }
+
+    final serviceRole = app.settings['SUPABASE_SERVICE_ROLE_KEY'] ?? '';
+    if ((app.settings['SUPABASE_URL'] ?? '').isEmpty || serviceRole.isEmpty) {
+      out.writeln(
+        'Without SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY the bucket was not '
+        'checked: the\nmigration creates it, public, when applied.',
+      );
+    } else {
+      final storage = Storage(
+        _url(app.settings, app.dotEnvKeys),
+        app.bucket,
+        out,
+      )..useServiceRole(serviceRole);
+      try {
+        switch (await storage.bucketIsPublic()) {
+          case null:
+            await storage.createBucket();
+            out.writeln('Created the public bucket ${app.bucket}.');
+          case true:
+            out.writeln('Bucket ${app.bucket} exists and is public.');
+          case false:
+            out.writeln(
+              'warning: bucket ${app.bucket} exists but is NOT public, and '
+              'apps download the APK by its\npublic URL. Make it public in '
+              'Supabase Studio (Storage, bucket settings).',
+            );
+        }
+      } finally {
+        storage.close();
+      }
+    }
+    out.writeln('''
+Next:
+  1. Apply $migration
+     (`supabase db push`, or paste it into the SQL Editor).
+  2. Let a publisher (a Supabase Auth user) upload:
+       insert into public.app_distribution_publishers (email) values ('you@example.com');
+     and set SUPABASE_ANON_KEY, SUPABASE_PUBLISHER_EMAIL and
+     SUPABASE_PUBLISHER_PASSWORD in .env (keep .env out of git and out of the
+     app's assets).
+  3. dart run supabase_app_distribution --dry-run''');
+  }
+
+  ({
+    String pubspec,
+    Map<String, String> config,
+    String bucket,
+    Map<String, String> settings,
+    String dotEnvKeys,
+  })
+  _loadApp(Map<String, String> options) {
+    final file = File('$root/pubspec.yaml');
+    if (!file.existsSync()) {
+      throw PublishException(
+        'No pubspec.yaml in $root: run from the root of the Flutter app.',
+      );
+    }
+    final pubspec = file.readAsStringSync();
+    final config = readPubspecOptions(pubspec);
+    final bucket =
+        options['--bucket'] ?? config['bucket'] ?? StorageLayout.defaultBucket;
+    _checkName(bucket, 'bucket', allowSlash: false);
+    final dotEnv = File('$root/.env');
+    final fromFile = dotEnv.existsSync()
+        ? parseDotEnv(dotEnv.readAsStringSync())
+        : const <String, String>{};
+    return (
+      pubspec: pubspec,
+      config: config,
+      bucket: bucket,
+      settings: mergeSettings(fromFile, environment),
+      // Names only, never values: tells "not set" from "set under another
+      // name".
+      dotEnvKeys: fromFile.isNotEmpty
+          ? fromFile.keys.join(', ')
+          : dotEnv.existsSync()
+          ? '(no KEY=value line)'
+          : '(no .env file)',
+    );
+  }
+
+  String _applicationId() {
+    for (final name in ['build.gradle.kts', 'build.gradle']) {
+      final file = File('$root/android/app/$name');
+      if (!file.existsSync()) continue;
+      final id = applicationIdFrom(file.readAsStringSync());
+      if (id != null) return id;
+      throw PublishException(
+        'Cannot tell the Android applicationId from android/app/$name: it is '
+        'missing, computed,\nor changed per flavor (several applicationId '
+        'values or an applicationIdSuffix).\nSet the Storage folder to the '
+        'applicationId of the build you publish (the app\nlooks up its own '
+        'package name) in pubspec.yaml:\n'
+        '  supabase_app_distribution:\n'
+        '    folder: com.example.app',
+      );
+    }
+    throw PublishException(
+      'No android/app/build.gradle(.kts) in $root: run from the root of the '
+      'Flutter app,\nor set `folder:` under `supabase_app_distribution:` in '
+      'pubspec.yaml.',
+    );
+  }
+}
+
+/// Inherits the terminal so the build shows live. `runInShell` because on
+/// Windows `flutter` is a .bat, and `build_command` is a shell line.
+Future<int> _runInherited(String executable, List<String> arguments) async {
+  try {
+    final process = await Process.start(
+      executable,
+      arguments,
+      runInShell: true,
+      mode: ProcessStartMode.inheritStdio,
+    );
+    return await process.exitCode;
+  } on ProcessException catch (e) {
+    throw PublishException('Could not run $executable: ${e.message}');
+  }
+}
+
+Future<String> _resolvePackageRoot() async {
+  final lib = await Isolate.resolvePackageUri(
+    Uri.parse(
+      'package:supabase_app_distribution/supabase_app_distribution.dart',
+    ),
+  );
+  if (lib == null) {
+    throw const PublishException(
+      'Cannot locate the supabase_app_distribution package: run init with '
+      '`dart run` from an app that depends on it.',
+    );
+  }
+  return File.fromUri(lib).parent.parent.path;
+}
+
+String _url(Map<String, String> settings, String dotEnvKeys) {
+  final url = (settings['SUPABASE_URL'] ?? '').replaceAll(RegExp(r'/+$'), '');
+  if (url.isEmpty) {
+    throw PublishException(
+      'SUPABASE_URL is missing (looked in the environment and .env).\n'
+      'In .env: $dotEnvKeys',
+    );
+  }
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      !(uri.isScheme('https') || uri.isScheme('http')) ||
+      uri.host.isEmpty) {
+    throw PublishException('SUPABASE_URL "$url" is not an http(s) URL.');
+  }
+  return url;
+}
+
+// Both end up in URLs and the bucket also in SQL: plain names only.
+void _checkName(String value, String what, {required bool allowSlash}) {
+  final part = r'[A-Za-z0-9_-][A-Za-z0-9._-]*';
+  final pattern = allowSlash ? '^$part(/$part)*\$' : '^$part\$';
+  if (!RegExp(pattern).hasMatch(value)) {
+    throw PublishException(
+      'The $what "$value" may only have letters, digits, ".", "_" and "-"'
+      '${allowSlash ? ' (and "/" between parts)' : ''}.',
+    );
+  }
+}
+
+int? _positiveInt(String? text, String option) {
+  if (text == null) return null;
+  final value = int.tryParse(text);
+  if (value == null || value < 1) {
+    throw PublishException('$option needs a positive integer, not "$text".');
+  }
+  return value;
+}
+
+String _missingApk(File apk, String shown, {required bool built}) {
+  final dir = apk.parent;
+  final found = dir.existsSync()
+      ? [
+          for (final f in dir.listSync().whereType<File>())
+            if (f.path.endsWith('.apk')) f.uri.pathSegments.last,
+        ]
+      : const <String>[];
+  return [
+    'No APK at $shown.',
+    if (!built) 'Build it first, or drop --no-build.',
+    if (found.isNotEmpty)
+      'APKs in ${dir.path}: ${found.join(', ')}'
+    else
+      'There is no APK in ${dir.path}.',
+    if (built)
+      'If your build writes elsewhere (flavors write app-<flavor>-release.apk), '
+          'set it in pubspec.yaml:\n'
+          '  supabase_app_distribution:\n'
+          '    apk_path: build/app/outputs/flutter-apk/app-<flavor>-release.apk',
+  ].join('\n');
+}
+
+String _mb(int bytes) => (bytes / 1024 / 1024).toStringAsFixed(1);
