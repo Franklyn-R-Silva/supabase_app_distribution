@@ -1,0 +1,122 @@
+# Supabase setup
+
+The Supabase side is one SQL file,
+[`supabase/app_distribution.sql`](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/supabase/app_distribution.sql),
+which also ships in the package. Run it once per Supabase project. It is
+re-runnable: running it again creates what is missing, replaces the functions
+and policies, and keeps your publishers.
+
+It sets up:
+
+- the public bucket `downloads_app`, where releases live and apps download
+  them from by URL;
+- the table `app_distribution_publishers`: the e-mails of the users who may
+  publish. Apps can neither read nor change it;
+- policies on `storage.objects` that let those users, and only them, list,
+  upload, overwrite and delete objects in that bucket.
+
+## Run the SQL
+
+**With the package.** In the app's directory,
+`dart run supabase_app_distribution init` copies the file into the app's
+Supabase migrations, with the bucket name you configured (see below). Apply it
+like any other migration (`supabase db push`, or `supabase migration up`
+locally).
+
+**By hand.** Open the SQL editor in Supabase Studio, paste the whole file and
+run it. Or save it as a migration with `supabase migration new
+app_distribution` and paste it into the new file. Take the file from the
+release you installed: in the link above, replace `main` with its tag, such
+as `v0.1.0`.
+
+Check it worked:
+
+```sql
+select id, public, file_size_limit, allowed_mime_types
+  from storage.buckets where id = 'downloads_app';
+```
+
+## Choose the bucket name
+
+`downloads_app` is only the default. Set another one with `bucket:` in the
+`supabase_app_distribution:` section of the app's `pubspec.yaml`, or with
+`--bucket` on the command line, and `dart run supabase_app_distribution init`
+writes it into the SQL it copies. The file names the bucket in one place, the
+literal `'downloads_app'` in `app_distribution_bucket()`, so running the SQL
+by hand with another name means editing that one literal.
+
+Running the SQL again with a new name moves the policies to the new bucket.
+The old bucket is left as it was, readable by URL and writable by no one but
+`service_role`.
+
+## Add a publisher
+
+The publisher signs in as an ordinary user of the project, so the person needs
+an account first (Authentication > Users). Then:
+
+```sql
+insert into public.app_distribution_publishers (email) values ('someone@example.com');
+```
+
+E-mails are stored in lower case, as Supabase Auth stores them; the table
+refuses anything else, so you write the e-mail the same way when you remove
+it. The check runs on every write, against the e-mail in the user's JWT.
+
+Add an e-mail only once that account exists and belongs to the person, or keep
+e-mail confirmation on in Authentication settings. With confirmation off,
+whoever signs up first with a listed address can publish.
+
+## Revoke a publisher
+
+```sql
+delete from public.app_distribution_publishers where email = 'someone@example.com';
+```
+
+It takes effect on the next upload: the policies read the table, not a claim
+in the token, so a session that is already open loses access too. If the
+password may have leaked, change it as well.
+
+To see who can publish:
+
+```sql
+select email, created_at from public.app_distribution_publishers order by created_at;
+```
+
+## Other policies on storage.objects
+
+Policies add up: a broader policy on `storage.objects` that you already have,
+such as "any signed-in user may upload", also lets other users write to this
+bucket. List them with:
+
+```sql
+select policyname, cmd, roles, qual, with_check
+  from pg_policies where schemaname = 'storage' and tablename = 'objects';
+```
+
+## File size
+
+The bucket sets no size limit of its own, so the project's global upload limit
+applies: 50 MB on the Free plan, more on paid plans (Storage settings). On a
+self-hosted project, the storage server's file size limit and the request body
+limit of the proxy in front of it count too. An APK larger than the limit
+fails to upload with a clear error.
+
+The bucket accepts only APKs (`application/vnd.android.package-archive`) and
+JSON (`application/json`), the two kinds of file the publisher writes. An
+existing bucket of the same name keeps the limits it has; the SQL only makes
+it public.
+
+## Why not the service_role key
+
+The publisher could upload with the `service_role` key and skip all of this,
+but that key:
+
+- bypasses RLS on the whole database: a copy leaked from someone's `.env` or
+  CI secrets reads and writes every table and every bucket, not only this one;
+- is shared: removing one person means rotating it for every server and job
+  that uses it;
+- leaves no trace of who published: with a publisher account, each object's
+  `owner_id` is the user who uploaded it.
+
+With the table, each publisher has their own account, limited to one bucket,
+and losing access is one `delete`.
