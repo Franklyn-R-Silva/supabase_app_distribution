@@ -23,6 +23,13 @@ pubspec.lock
 # The reference lives on GitHub, where the README links to it.
 docs/
 
+# An index of the GitHub docs for AI assistants; the package already ships the
+# README it points to.
+llms.txt
+
+# Context7's indexing config for this repo.
+context7.json
+
 # Tooling for working on this repo.
 /tool/
 /supabase/test/

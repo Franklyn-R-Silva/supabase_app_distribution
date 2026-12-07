@@ -1,0 +1,195 @@
+# Contributing to supabase_app_distribution
+
+Thanks for stopping by. supabase_app_distribution has one maintainer, so every
+bug report, question and pull request helps, and none of them has to be
+perfect: a two-line issue is enough to start.
+
+- **Something broke, you want a feature, or you have a question?**
+  [Open an issue](https://github.com/Franklyn-R-Silva/supabase_app_distribution/issues/new/choose).
+  Only "what happened" is required, and a blank issue is fine for a question.
+- **Want to write code or docs?** Pick an issue labelled
+  [`good first issue`](https://github.com/Franklyn-R-Silva/supabase_app_distribution/labels/good%20first%20issue)
+  or [`help wanted`](https://github.com/Franklyn-R-Silva/supabase_app_distribution/labels/help%20wanted),
+  and leave a comment saying you are on it so nobody duplicates the work. An
+  idea of your own is welcome too; for a large change, open an issue first so
+  we can agree on the shape before you spend the time.
+
+Please be kind ([Code of Conduct](CODE_OF_CONDUCT.md)), and report security
+problems [privately](SECURITY.md), not in an issue.
+
+## Your first contribution in 5 minutes
+
+You need Git and **Flutter 3.32 or newer**, the oldest version `pubspec.yaml`
+supports; any current stable works. The SQL tests also need **Docker**.
+
+```sh
+# Fork the repository on GitHub, then:
+git clone https://github.com/<your-user>/supabase_app_distribution.git
+cd supabase_app_distribution
+flutter pub get
+
+# The Dart suite: no Supabase project, device or emulator
+flutter test -j 4
+
+# The SQL suite: a throwaway Postgres 17 container, always removed afterwards
+tool/test_sql.sh
+
+git checkout -b fix/short-description
+```
+
+Make the change, add a test next to similar ones (see [Tests](#tests)), push
+the branch and open a pull request. That's it: CI runs every other check.
+
+### Before you push
+
+These catch nearly everything CI does (the full list is in
+[What CI checks](#what-ci-checks)):
+
+```sh
+dart format .                  # auto-format
+flutter analyze --fatal-infos  # static analysis; infos fail the build
+flutter test -j 4              # the Dart suite
+tool/test_sql.sh               # the SQL suite, if you touched supabase/
+```
+
+`-j 4` caps the test runner at four files at a time, which keeps a laptop
+responsive; leave it out on a machine with memory to spare.
+
+### After you open the pull request
+
+- **First PR here?** GitHub holds the CI run until the maintainer approves it.
+  That is GitHub's default for forks, not a judgement on your change.
+- **CI goes red and you don't know why?** Say so in the PR. Help is part of the
+  review.
+- **No version bump, no changelog entry needed.** Both are written when a
+  release is cut, and you are credited there.
+- With *Allow edits by maintainers* checked, small fixups (a doc line, a test
+  name) can be pushed onto your branch instead of going back and forth.
+- Draft PRs are welcome when you want feedback early.
+
+## Changing the code
+
+### Where things live
+
+```
+bin/          # The entry point of `dart run supabase_app_distribution`
+lib/          # The public library: the release manifest shared by both sides,
+              # the publisher and the in-app updater
+android/      # The Kotlin plugin that opens the system installer
+supabase/
+  app_distribution.sql   # What apps run on their database: the bucket, the
+                         # publishers table and the Storage policies
+  test/                  # The SQL suite
+tool/
+  test_sql.sh            # Runs the SQL suite on Postgres 17 in Docker
+example/      # An app that checks for updates and installs them
+docs/         # The guides the README links to
+```
+
+### Tests
+
+A bug fix gets a test that fails without the fix.
+
+- **Dart**: plain `flutter_test`, with no Supabase project or device. Add
+  yours next to the tests of the same class.
+- **SQL**: `supabase/test/` stubs what Supabase provides (the roles,
+  `auth.jwt()`, Storage's tables) and installs `supabase/app_distribution.sql`
+  twice, then runs sections of `assert`s. Add yours to the matching section.
+
+### Guidelines
+
+- **The manifest is a contract with apps already installed.** `latest.json`
+  is read by every installed version, and CI scripts call the publisher. A
+  change that breaks either, or the Dart API, is a breaking change; say so in
+  the PR. `build` (the Android `versionCode`) decides which release is newer,
+  never the semver, and a forced update is `minSupportedBuild` alone.
+- **Nothing gets installed unverified.** The app checks the SHA-256 of every
+  download before it opens the installer, and the publisher refuses an APK
+  signed with a key other than the published one. A change keeps both.
+- **Publishing does not need the service-role key.** A publisher login,
+  limited by the RLS policies in `supabase/app_distribution.sql`, can do
+  everything a publish needs. A new feature keeps working with it.
+- `supabase/app_distribution.sql` must stay **re-runnable** (`if not exists`,
+  `create or replace`): running it again changes nothing that is already
+  right, and the SQL suite installs it twice to prove it.
+- A new runtime dependency needs a good reason: every app that installs the
+  package pulls it in.
+- All **public** members need `///` documentation comments, in **English**
+  (pub.dev scores dartdoc coverage).
+- Match the existing style; `analysis_options.yaml` is the source of truth.
+
+### Commit messages
+
+This project uses **Conventional Commits**, lowercase after the prefix
+(`feat: verify the APK before installing it`): they keep the history readable
+and make the next version bump obvious at a glance. Don't let it block you; a
+title can be fixed before merge.
+
+| Prefix | When to use | Version effect |
+|---|---|---|
+| `feat: ...` | New feature | minor bump |
+| `fix: ...` | Bug fix | patch bump |
+| `feat!: ...` | Breaking change | major bump |
+| `docs: ...` | Documentation only | no bump |
+| `test: ...` | Adding/fixing tests | no bump |
+| `refactor: ...` | Refactor without behavior change | no bump |
+| `chore: ...` / `ci: ...` | Maintenance, CI, tooling | no bump |
+
+### What CI checks
+
+Every PR runs these, and a PR is merged only when they are green:
+
+| Check | What it runs |
+|---|---|
+| `check` | format, `flutter analyze --fatal-infos`, `flutter pub publish --dry-run`, the Dart suite |
+| `sql` | `tool/test_sql.sh`, when `supabase/` or the script changes |
+
+Actions in `.github/workflows/` are pinned to a full commit SHA with the version
+as a trailing comment (`uses: owner/action@<sha> # vX.Y.Z`); Dependabot keeps
+both up to date. A tag can be moved to point at other code; a SHA cannot.
+
+## For maintainers
+
+### Releasing
+
+1. In one commit, set `version:` in `pubspec.yaml` and make the top heading of
+   `CHANGELOG.md` `## X.Y.Z`, crediting outside contributors.
+2. Merge it, then push the tag:
+
+   ```sh
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+   The `Release` workflow (`.github/workflows/release.yaml`) refuses a tag
+   that does not match `pubspec.yaml` or whose version is not the top heading
+   of `CHANGELOG.md`, re-runs analyze, the Dart suite and the SQL suite,
+   publishes to pub.dev (automated publishing through the `pub.dev`
+   environment, no secret involved), and then creates the GitHub Release from
+   the changelog section plus GitHub's generated notes, grouped by PR label
+   (`.github/release.yml`). A version with a `-` (`0.2.0-dev`) is marked as a
+   prerelease. Label PRs as they merge and the notes sort themselves.
+3. Do not run `flutter pub publish` by hand: the tag does it, and a version
+   already on pub.dev makes the workflow fail. The one exception is the very
+   first version, because pub.dev only enables automated publishing for a
+   package that already exists. That publish, and the pub.dev and GitHub
+   settings automated publishing needs, are listed in
+   [#1](https://github.com/Franklyn-R-Silva/supabase_app_distribution/issues/1).
+
+### Dependency updates
+
+Dependabot opens PRs monthly for the GitHub Actions and for the pub
+dependencies, each ecosystem grouped. Updates wait seven days after a release,
+so a hijacked one is usually pulled before it reaches a PR; security fixes come
+right away. They go through the same checks as anything else.
+
+## How I use AI
+
+- I use Claude Code to draft code, tests and docs.
+- I read and review every diff myself and run the tests before merging. Each PR
+  says where I checked it by hand, or that I didn't.
+
+## License
+
+By contributing, you agree that your contributions will be licensed under the
+project's [MIT License](LICENSE).
