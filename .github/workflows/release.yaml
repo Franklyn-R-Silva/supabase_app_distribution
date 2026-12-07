@@ -44,13 +44,18 @@ jobs:
       # The release notes are this section, and the version being released is
       # the newest one, so it must be the top heading. An exact match, so 0.1.0
       # does not accept "## 0.1.0-dev". A date after a space is fine:
-      # "## 0.1.0 - ...".
+      # "## 0.1.0 - ...", but not "## 0.1.0 - Unreleased": pub.dev would keep
+      # that heading for this version for good.
       - name: Verify the top heading of CHANGELOG.md is the version
         run: |
           version="${GITHUB_REF_NAME#v}"
           top=$(grep -m1 '^## ' CHANGELOG.md || true)
           echo "version=$version top heading=$top"
           case "$top" in
+            *Unreleased*)
+              echo "::error::The top heading of CHANGELOG.md ($top) still says Unreleased"
+              exit 1
+              ;;
             "## $version" | "## $version "*) ;;
             *)
               echo "::error::The top heading of CHANGELOG.md ($top) is not '## $version'"
