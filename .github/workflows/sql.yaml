@@ -1,0 +1,46 @@
+name: SQL
+
+# Only when the SQL, its tests or this workflow change: the repository is
+# private and Actions minutes count. If `sql` becomes a required check, drop
+# the path filters (a required check that a filter skips never reports, and
+# blocks the PR); see issue #1.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/**"
+      - "tool/test_sql.sh"
+      - ".github/workflows/sql.yaml"
+  # No branch filter: stacked PRs get checked before they are retargeted to
+  # main.
+  pull_request:
+    paths:
+      - "supabase/**"
+      - "tool/test_sql.sh"
+      - ".github/workflows/sql.yaml"
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
+# A new push to a PR makes the run in progress obsolete. Runs on main are never
+# cancelled, so every merge keeps a complete result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sql:
+    name: sql
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Runs supabase/test/app_distribution_test.sql, which installs
+      # supabase/app_distribution.sql twice, as shipped and with the bucket
+      # renamed, on a throwaway Postgres 17 container. The runner ships Docker.
+      - name: Run the SQL tests
+        run: tool/test_sql.sh
