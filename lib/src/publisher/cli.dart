@@ -417,7 +417,8 @@ class Publisher {
         throw PublishException(
           '$email is not a publisher. Ask an admin of the Supabase project to '
           'run:\n'
-          "  insert into public.app_distribution_publishers (email) values ('$email');",
+          '  insert into public.app_distribution_publishers (user_id)\n'
+          "  select id from auth.users where email = '$email';",
         );
       case null:
         throw const PublishException(
@@ -582,8 +583,9 @@ class Publisher {
 Next:
   1. Apply $migration
      (`supabase db push`, or paste it into the SQL Editor).
-  2. Let a publisher (a Supabase Auth user) upload:
-       insert into public.app_distribution_publishers (email) values ('you@example.com');
+  2. Let a publisher (a user who signed up to the project) upload:
+       insert into public.app_distribution_publishers (user_id)
+       select id from auth.users where email = 'you@example.com';
      and set SUPABASE_ANON_KEY, SUPABASE_PUBLISHER_EMAIL and
      SUPABASE_PUBLISHER_PASSWORD in .env (keep .env out of git and out of the
      app's assets).

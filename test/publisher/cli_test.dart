@@ -118,6 +118,7 @@ class FakeSupabase {
             : reply(200, jsonEncode({'public': isPublic}));
       case 'POST' when path == '/storage/v1/bucket' && authorized:
         final bucket = jsonDecode(utf8.decode(body)) as Map<String, Object?>;
+        expect(bucket['allowed_mime_types'], [apkType, 'application/json']);
         buckets[bucket['id']! as String] = bucket['public'] == true;
         return reply(200, '{}');
     }
@@ -398,10 +399,7 @@ supabase_app_distribution:
     expect(pubspec(''), 'name: shop\nversion: 1.0.0+3\n');
     expect(
       err.toString(),
-      contains(
-        "into public.app_distribution_publishers (email) values "
-        "('me@example.com')",
-      ),
+      contains("select id from auth.users where email = 'me@example.com'"),
     );
     expect(builds, isEmpty);
   });

@@ -32,14 +32,17 @@ configuration file are required.
 3. Run `dart run supabase_app_distribution init`. It copies the SQL setup into
    `supabase/migrations/<timestamp>_app_distribution.sql` and, when
    `SUPABASE_SERVICE_ROLE_KEY` is set, creates the public bucket.
-4. Apply that migration (`supabase db push`, or paste it into the SQL Editor),
-   then let the publisher upload:
+4. Apply that migration (`supabase db push`, or paste it into the SQL Editor).
+   Then the publisher signs up to the project as an ordinary user, and you let
+   that account upload:
 
    ```sql
-   insert into public.app_distribution_publishers (email) values ('release@example.com');
+   insert into public.app_distribution_publishers (user_id)
+   select id from auth.users where email = 'release@example.com';
    ```
 
-   Revoking a publisher is one `delete` on the same table.
+   Revoking a publisher is one `delete` on the same table. The details are in
+   [Supabase setup](supabase-setup.md).
 5. Try it: `dart run supabase_app_distribution --dry-run`.
 
 ## What a publish does

@@ -280,12 +280,19 @@ class Storage {
         );
       });
 
-  /// Creates the bucket, public so the app downloads by plain URL.
+  /// Creates the bucket, public so the app downloads by plain URL, with the
+  /// file types of the SQL setup (which keeps those of an existing bucket).
   Future<void> createBucket() => _net('creating bucket $bucket', () async {
+    final bucketJson = {
+      'id': bucket,
+      'name': bucket,
+      'public': true,
+      'allowed_mime_types': [_apkType, 'application/json'],
+    };
     final response = await _open('POST', Uri.parse('$url/storage/v1/bucket'), {
       ..._auth,
       'content-type': 'application/json',
-    }, utf8.encode(jsonEncode({'id': bucket, 'name': bucket, 'public': true})));
+    }, utf8.encode(jsonEncode(bucketJson)));
     final body = await _read(response);
     if (response.statusCode >= 300) {
       throw PublishException(
@@ -380,7 +387,8 @@ String explainHttpError(int status, String body, int size, String bucket) {
     401 || 403 =>
       'HTTP $status: Storage refused the request.\n'
           'With the publisher login, the user must be a publisher:\n'
-          "  insert into public.app_distribution_publishers (email) values ('…');\n"
+          '  insert into public.app_distribution_publishers (user_id)\n'
+          "  select id from auth.users where email = '…';\n"
           'and the policies of `dart run supabase_app_distribution init` must '
           'be applied.\n'
           'With the service role key, check it belongs to this project.\n'

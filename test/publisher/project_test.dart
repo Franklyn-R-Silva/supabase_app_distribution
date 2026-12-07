@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_app_distribution/src/publisher/cli.dart';
 import 'package:supabase_app_distribution/src/publisher/project.dart';
@@ -267,6 +269,13 @@ supabase_app_distribution:
         throwsA(isA<PublishException>()),
       );
     });
+  });
+
+  test('sqlForBucket renames the bucket of the shipped SQL', () {
+    final sql = File('supabase/app_distribution.sql').readAsStringSync();
+    final renamed = sqlForBucket(sql, 'releases', 'downloads_app');
+    expect(renamed, contains("'releases'::text"));
+    expect(renamed, isNot(contains('downloads_app')));
   });
 
   test('sqlForBucket replaces the bucket literal', () {
