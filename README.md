@@ -1,12 +1,237 @@
-# supabase_app_distribution
+<h1 align="center">supabase_app_distribution</h1>
 
-Ship Android APKs from Supabase Storage, Firebase App Distribution style.
+<p align="center">
+  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.32.0-blue" alt="Flutter SDK"></a>
+  <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml"><img src="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+</p>
 
-- **Publish:** `dart run supabase_app_distribution` builds the release APK, bumps the build number when needed, refuses an APK signed with another key, and uploads it with its manifest to the `downloads_app` bucket.
-- **Update:** the app reads `latest.json`, downloads the APK, checks its SHA-256 and opens the Android installer.
+**Firebase App Distribution for Supabase: one command builds your Android APK
+and publishes it to Supabase Storage, and the installed app updates itself
+from there.**
 
-> Work in progress: see the plan in issue #1.
+No Play Store and no Firebase project: the APK, its manifest and the list of
+who may publish live in the Supabase project you already run.
+
+<p align="center">
+  <a href="#five-minute-setup">Setup</a> ·
+  <a href="#bucket-folder-and-build">Bucket, folder and build</a> ·
+  <a href="#forcing-an-update">Forcing an update</a> ·
+  <a href="#the-manifest">The manifest</a> ·
+  <a href="#limits">Limits</a> ·
+  <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/tree/main/docs">Documentation</a> ·
+  <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/CHANGELOG.md">Changelog</a>
+</p>
+
+## Five-minute setup
+
+### 1. Add the package
+
+```sh
+flutter pub add supabase_app_distribution
+```
+
+It is not on pub.dev yet. Until 0.1.0 is, add it from git in the app's
+`pubspec.yaml`:
+
+```yaml
+dependencies:
+  supabase_app_distribution:
+    git: https://github.com/Franklyn-R-Silva/supabase_app_distribution
+```
+
+### 2. Run the SQL
+
+Run
+[`supabase/app_distribution.sql`](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/supabase/app_distribution.sql)
+once per Supabase project, in the SQL editor. Or let
+`dart run supabase_app_distribution init` copy it into the app's
+`supabase/migrations/` and apply it like any other migration. It is
+re-runnable. It creates the public `downloads_app` bucket and the list of
+publishers, and only those publishers may write to the bucket.
+→ [Supabase setup](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/supabase-setup.md)
+
+### 3. Add a publisher
+
+Create the user in Authentication > Users, then:
+
+```sql
+insert into public.app_distribution_publishers (email) values ('someone@example.com');
+```
+
+The e-mail must be lower case. Revoking is one `delete` on the same table.
+
+### 4. Put the keys in `.env`
+
+In the app's root, next to `pubspec.yaml`:
+
+```sh
+SUPABASE_URL=https://<project-ref>.supabase.co
+SUPABASE_ANON_KEY=...
+SUPABASE_PUBLISHER_EMAIL=someone@example.com
+SUPABASE_PUBLISHER_PASSWORD=...
+```
+
+Keep `.env` out of git. Environment variables win over the file, so CI can
+pass them without one. If the app bundles `.env` as an asset (as
+`flutter_dotenv` does), do not put the password there: it would ship inside
+the APK. Pass it as an environment variable instead.
+
+`SUPABASE_SERVICE_ROLE_KEY` also works, instead of the login. It bypasses RLS
+on the whole database, so the login wins when both are set.
+
+### 5. Publish
+
+```sh
+dart run supabase_app_distribution
+```
+
+It reads `version:` from `pubspec.yaml` and raises the build number when it
+is not above the published one. Then it runs `flutter build apk --release`,
+refuses an APK signed with another key than the published one, and uploads
+the APK, its `release.json` and, last, the `latest.json` the apps read.
+Finally it checks that the public URL serves the APK. Commit the
+`pubspec.yaml` change.
+
+The release notes come from `--notes "..."` or from the version's section of
+`CHANGELOG.md`. The semver is yours to edit; only the build number moves by
+itself.
+→ [Publishing](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md)
+
+### 6. Add the widget
+
+```dart
+final updates = SupabaseAppDistribution(Supabase.instance.client);
+
+runApp(MaterialApp(
+  builder: (context, child) => UpdateGate(distribution: updates, child: child!),
+  home: const HomePage(),
+));
+```
+
+`UpdateGate` checks when the app starts and each time it comes back to the
+foreground. An optional update shows a banner with "Update" and "Not now". A
+required one replaces the app with a screen that cannot be dismissed. To draw
+your own UI, call `checkForUpdate()`, `download()` and `install()` yourself.
+→ [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md)
+
+## Bucket, folder and build
+
+Every key is optional, in a `supabase_app_distribution:` section of the app's
+`pubspec.yaml`:
+
+```yaml
+supabase_app_distribution:
+  bucket: releases
+  folder: com.example.app
+  build_command: fvm flutter build apk --release --flavor prod -t lib/main_prod.dart
+  apk_path: build/app/outputs/flutter-apk/app-prod-release.apk
+```
+
+| Key | Default | What it does |
+|---|---|---|
+| `bucket` | `downloads_app` | The Storage bucket. `--bucket` overrides it for one run. `init` writes it into the SQL it copies. |
+| `folder` | The `applicationId` in `android/app/build.gradle(.kts)` | The app's folder in the bucket. Set it when the publisher cannot read the id: computed, or changed per flavor (`applicationIdSuffix`). |
+| `build_command` | `flutter build apk --release` | Replaces the whole build: flavors, `fvm`, `make apk`, dart-defines. |
+| `apk_path` | `build/app/outputs/flutter-apk/app-release.apk` | Where `build_command` leaves the APK. |
+| `signing_sha256` | The key of the published release | Pins the signing certificate from the first publish on. |
+
+The app must read the same place. Without arguments it uses `downloads_app`
+and its own application id; otherwise pass what the publisher uses:
+
+```dart
+SupabaseAppDistribution(
+  Supabase.instance.client,
+  bucket: 'releases',
+  folder: 'com.example.app',
+);
+```
+
+`--no-build` publishes the APK already at `apk_path`, and `--apk <path>` the
+file you name. Neither raises the build number, so an APK whose build is not
+above the published one is refused. `--dry-run` stops before uploading
+anything.
+
+## Forcing an update
+
+```sh
+dart run supabase_app_distribution --mandatory    # everyone below this build must update
+dart run supabase_app_distribution --min-build 40 # only builds below 40 must update
+```
+
+Both set `minSupportedBuild` in the manifest. A device below it gets the
+blocking screen; a device at or above it gets the optional banner.
+
+A later release never lowers it: the publisher writes the higher of the
+requested floor and the published one. So a critical fix stays forced when
+you publish an optional release the next day, for every device that has not
+installed it yet.
+
+## The manifest
+
+```text
+<bucket>/<folder>/latest.json               <- the pointer apps read
+<bucket>/<folder>/<semver>/release.json     <- history, same content
+<bucket>/<folder>/<semver>/app-release.apk
+```
+
+```json
+{
+  "version": "1.4.0+12",
+  "semver": "1.4.0",
+  "build": 12,
+  "url": "https://<project-ref>.supabase.co/storage/v1/object/public/downloads_app/com.example.app/1.4.0/app-release.apk",
+  "sizeBytes": 31457280,
+  "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "publishedAt": "2026-12-07",
+  "notes": "- Fixes the login on slow networks.",
+  "minSupportedBuild": 10,
+  "signingCertSha256": "7d37b1..."
+}
+```
+
+- `build` decides: it is the Android `versionCode`. The app updates when it is
+  above the installed one. Semvers are not compared.
+- `sha256` and `sizeBytes` are checked on the device before the installer
+  opens.
+- `minSupportedBuild` is the forced-update floor; absent means every update is
+  optional.
+- `signingCertSha256` lets the next publish refuse an APK signed with another
+  key.
+
+Only `semver`, `build`, `url` and `sha256` are required. A hand edit in
+Supabase Studio is read leniently: `"12"` is accepted as build 12.
+
+## Limits
+
+- **Android only.** On other platforms `checkForUpdate()` returns `null` and
+  `UpdateGate` shows the app as it is.
+- **Android refuses downgrades.** The build number only grows. To roll back,
+  publish the previous code with a higher build number; until then, devices
+  that installed the bad build keep it.
+- **The same signing key, always.** Android does not replace an app signed
+  with another key. The publisher refuses such an APK unless you pass
+  `--allow-new-signing-key`; after that, every user has to uninstall and
+  install again by hand, losing the app's data.
+- **The bucket is public.** Anyone with the URL can download the APK. Put
+  nothing in it you would not hand out.
+- **Not for apps from Google Play.** Play's policy forbids an app it
+  distributes from updating itself any other way.
+- **File size.** The project's upload limit applies: 50 MB on the Free plan,
+  more on paid plans.
+
+## Documentation
+
+| | |
+|---|---|
+| [Publishing](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md) | The command, credentials, the build number, the build, the signing lock, release notes, every flag, CI |
+| [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md) | `SupabaseAppDistribution`, `UpdateGate` and its texts, your own UI, a custom bucket and folder, the example app |
+| [Supabase setup](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/supabase-setup.md) | The SQL, the bucket name, adding and revoking publishers, file size, why not `service_role` |
+| [Migrating from a hand-written script](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/migrating.md) | Moving an app and its installed devices from your own publish script and update checker |
+
+Found a security issue? See [SECURITY.md](SECURITY.md); please do not open a
+public issue.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+[MIT](LICENSE) © Franklyn R. Silva
