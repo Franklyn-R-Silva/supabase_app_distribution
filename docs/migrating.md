@@ -81,7 +81,8 @@ cannot read.** If its manifest has another format, the two must not share a
 ### Reusing a folder an older publisher wrote
 
 When the old manifest already has `semver`, `build`, `url` and `sha256`, this
-package reads it, and the folder can look ready to reuse. Check the
+package reads it, and the folder can look ready to reuse. (When it does not,
+the publisher stops with "not a valid manifest": use another folder.) Check the
 forced-update floor first. This package reads it only from
 `minSupportedBuild`. A floor the old publisher kept under another key, or as
 a flag on its latest release, is invisible to it, even when every other field
@@ -113,7 +114,9 @@ final updates = SupabaseAppDistribution(
   [In-app updates](in-app-updates.md).
 - Remove the old checker and its native installer: the method channel, and
   any `FileProvider` only it declared in `AndroidManifest.xml`. The package
-  brings its own installer. Two checkers would both offer every update.
+  needs no `FileProvider`: it installs through a `PackageInstaller` session,
+  and its own manifest adds the permissions it uses. Two checkers would both
+  offer every update.
 - Raise the version as usual. The build number must be above every release
   the old script published.
 - Sign with the same key as always.
@@ -140,10 +143,12 @@ the fleet is on the bridge, the sooner the old channel stops mattering.
 With `pubspec.yaml` still at the bridge's version:
 
 ```sh
-dart run supabase_app_distribution --apk path/to/bridge.apk
+dart run supabase_app_distribution --apk path/to/bridge.apk --notes "..."
 ```
 
-Use the very file from step 2; do not build it again. This writes the first
+Use the very file from step 2; do not build it again. The version comes from
+`pubspec.yaml`, and the notes from `--notes` or `CHANGELOG.md`, as in any
+publish. This writes the first
 `latest.json` in the new place and records the signing key for every later
 publish. Devices on the bridge now find their own build there, so they are
 up to date.

@@ -3,6 +3,7 @@
 <p align="center">
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.32.0-blue" alt="Flutter SDK"></a>
   <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml"><img src="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
+  <a href="https://www.bestpractices.dev/projects/17700"><img src="https://www.bestpractices.dev/projects/17700/badge" alt="OpenSSF Best Practices"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
 </p>
 
@@ -98,8 +99,9 @@ Finally it checks that the public URL serves the APK. Commit the
 `pubspec.yaml` change.
 
 The release notes come from `--notes "..."` or from the version's section of
-`CHANGELOG.md`. The semver is yours to edit; only the build number moves by
-itself.
+`CHANGELOG.md`; without either, the publish stops. The semver is yours to
+edit; only the build number moves by itself. To see what would be published
+first, add `--dry-run`.
 → [Publishing](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md)
 
 ### 6. Add the widget
@@ -153,8 +155,8 @@ SupabaseAppDistribution(
 
 `--no-build` publishes the APK already at `apk_path`, and `--apk <path>` the
 file you name. Neither raises the build number, so an APK whose build is not
-above the published one is refused. `--dry-run` stops before uploading
-anything.
+above the published one is refused. `--dry-run` runs every check and prints
+the manifest, and builds, edits and uploads nothing.
 
 ## Forcing an update
 
@@ -169,7 +171,8 @@ blocking screen; a device at or above it gets the optional banner.
 A later release never lowers it: the publisher writes the higher of the
 requested floor and the published one. So a critical fix stays forced when
 you publish an optional release the next day, for every device that has not
-installed it yet.
+installed it yet. To lower it on purpose, edit `latest.json` in Supabase
+Studio.
 
 ## The manifest
 
@@ -228,8 +231,8 @@ Supabase Studio is read leniently: `"12"` is accepted as build 12.
 
 | | |
 |---|---|
-| [Publishing](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md) | The command, credentials, the build number, the build, the signing lock, release notes, every flag, CI |
-| [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md) | `SupabaseAppDistribution`, `UpdateGate` and its texts, your own UI, a custom bucket and folder, the example app |
+| [Publishing](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md) | The command, credentials, the build number, the build, the signing lock, release notes, every flag, CI, rolling back, errors |
+| [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md) | `SupabaseAppDistribution`, `UpdateGate` and its texts, your own UI, a custom bucket and folder, Android permissions, silent updates |
 | [Supabase setup](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/supabase-setup.md) | The SQL, the bucket name, adding and revoking publishers, file size, why not `service_role` |
 | [Migrating from a hand-written script](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/migrating.md) | Moving an app and its installed devices from your own publish script and update checker |
 
