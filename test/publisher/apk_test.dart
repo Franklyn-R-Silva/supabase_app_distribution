@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:supabase_app_distribution/src/publisher/signing.dart';
+import 'package:supabase_app_distribution/src/publisher/apk.dart';
 
 void main() {
   test('normalizeFingerprint makes keytool and apksigner forms equal', () {
@@ -45,7 +45,7 @@ void main() {
     expect(javaFromFlutterDoctor('no java here'), isNull);
   });
 
-  group('findApksigner', () {
+  group('findBuildTool', () {
     late Directory dir;
     setUp(() => dir = Directory.systemTemp.createTempSync('apksigner_'));
     tearDown(() => dir.deleteSync(recursive: true));
@@ -61,7 +61,9 @@ void main() {
       tool('sdk', '9.0.0');
       final newest = tool('sdk', '34.0.0');
       expect(
-        findApksigner(dir.path, {'ANDROID_HOME': '${dir.path}/sdk'}),
+        findBuildTool(dir.path, {
+          'ANDROID_HOME': '${dir.path}/sdk',
+        }, 'apksigner'),
         newest,
       );
     });
@@ -71,8 +73,49 @@ void main() {
       File('${dir.path}/android/local.properties')
         ..createSync(recursive: true)
         ..writeAsStringSync('sdk.dir=${dir.path}/from_properties\n');
-      expect(findApksigner(dir.path, {}), found);
-      expect(findApksigner('${dir.path}/nowhere', {}), isNull);
+      expect(findBuildTool(dir.path, {}, 'apksigner'), found);
+      expect(findBuildTool('${dir.path}/nowhere', {}, 'apksigner'), isNull);
     });
+  });
+
+  test('parseBadging reads the package line of aapt2', () {
+    expect(
+      parseBadging(
+        "package: name='com.example.shop' versionCode='13' "
+        "versionName='1.4.0' platformBuildVersionName='15'\n"
+        "sdkVersion:'21'\n",
+      ),
+      (package: 'com.example.shop', versionCode: 13),
+    );
+    expect(parseBadging("sdkVersion:'21'\n"), isNull);
+    expect(parseBadging("package: name='a' versionName='1'\n"), isNull);
+  });
+
+  test('explainApkMismatch checks the versionCode, then the package', () {
+    const badging = (package: 'com.a', versionCode: 12);
+    String? explain(int? build, String folder, {bool gradle = true}) =>
+        explainApkMismatch(
+          badging: badging,
+          build: build,
+          folder: folder,
+          folderFromGradle: gradle,
+        );
+    expect(explain(12, 'com.a'), isNull);
+    expect(explain(null, 'com.a'), isNull);
+    expect(explain(13, 'com.a'), contains('versionCode 12, but this publish'));
+    expect(explain(12, 'com.b'), contains('The APK is com.a'));
+    expect(explain(12, 'custom', gradle: false), isNull);
+  });
+
+  test('findBuildTool finds aapt2 next to apksigner', () {
+    final dir = Directory.systemTemp.createTempSync('aapt2_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final name = Platform.isWindows ? 'aapt2.exe' : 'aapt2';
+    final aapt2 = File('${dir.path}/build-tools/35.0.0/$name')
+      ..createSync(recursive: true);
+    expect(
+      findBuildTool('/nowhere', {'ANDROID_HOME': dir.path}, 'aapt2'),
+      aapt2.path,
+    );
   });
 }

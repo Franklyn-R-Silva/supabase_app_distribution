@@ -2,11 +2,11 @@ import 'dart:io';
 
 import 'project.dart';
 
-/// apksigner cannot run on this machine (no Android SDK or no Java), as
+/// An Android build tool (apksigner, aapt2) cannot run on this machine, as
 /// opposed to an APK it rejects.
-class ApksignerUnavailable implements Exception {
+class BuildToolUnavailable implements Exception {
   /// Creates the exception with its [message].
-  const ApksignerUnavailable(this.message);
+  const BuildToolUnavailable(this.message);
 
   /// What is missing and how to provide it.
   final String message;
@@ -42,12 +42,17 @@ String? explainSigningMismatch({
       '(each one reinstalls by hand), rerun with --allow-new-signing-key.';
 }
 
-/// The apksigner of the Android SDK, preferring the newest build-tools.
+/// A [tool] of the Android SDK build-tools (`apksigner`, `aapt2`), preferring
+/// the newest build-tools.
 ///
 /// Looks in `ANDROID_SDK_ROOT`, `ANDROID_HOME` and the `sdk.dir` of
 /// `android/local.properties`, which Flutter writes in every checkout that
 /// has built once.
-String? findApksigner(String appRoot, Map<String, String> environment) {
+String? findBuildTool(
+  String appRoot,
+  Map<String, String> environment,
+  String tool,
+) {
   final roots = [
     for (final key in ['ANDROID_SDK_ROOT', 'ANDROID_HOME'])
       if ((environment[key] ?? '').isNotEmpty) environment[key]!,
@@ -61,7 +66,11 @@ String? findApksigner(String appRoot, Map<String, String> environment) {
     if (sdk != null && sdk.isNotEmpty) roots.add(sdk);
   }
 
-  final name = Platform.isWindows ? 'apksigner.bat' : 'apksigner';
+  final name = !Platform.isWindows
+      ? tool
+      : tool == 'apksigner'
+      ? '$tool.bat'
+      : '$tool.exe';
   for (final root in roots) {
     final tools = Directory('$root/build-tools');
     if (!tools.existsSync()) continue;
@@ -134,7 +143,7 @@ Future<Map<String, String>> _apksignerEnvironment(
   } on ProcessException {
     // Falls through to the explanation below.
   }
-  throw const ApksignerUnavailable(
+  throw const BuildToolUnavailable(
     'No Java to run apksigner: set JAVA_HOME to a JDK or put java on PATH.\n'
     '`flutter doctor -v` shows the JDK the build uses.',
   );
@@ -150,14 +159,9 @@ Future<String> readSigningCert(
   required String appRoot,
   required Map<String, String> environment,
 }) async {
-  final apksigner = findApksigner(appRoot, environment);
+  final apksigner = findBuildTool(appRoot, environment, 'apksigner');
   if (apksigner == null) {
-    throw const ApksignerUnavailable(
-      'apksigner not found. It ships with the Android SDK, in '
-      'build-tools/<version>/;\npoint ANDROID_HOME (or ANDROID_SDK_ROOT) at '
-      'the SDK, or build once so Flutter\nwrites sdk.dir to '
-      'android/local.properties.',
-    );
+    throw const BuildToolUnavailable('apksigner not found. $_sdkHint');
   }
   final result = await Process.run(
     apksigner,
@@ -177,4 +181,77 @@ Future<String> readSigningCert(
     );
   }
   return digest[1]!.toLowerCase();
+}
+
+const _sdkHint =
+    'It ships with the Android SDK, in build-tools/<version>/;\npoint '
+    'ANDROID_HOME (or ANDROID_SDK_ROOT) at the SDK, or build once so Flutter\n'
+    'writes sdk.dir to android/local.properties.';
+
+/// The package name and versionCode on the `package:` line of
+/// `aapt2 dump badging`, or `null` when the output has none.
+({String package, int versionCode})? parseBadging(String output) {
+  final line = RegExp(r'^package:.*$', multiLine: true).firstMatch(output)?[0];
+  if (line == null) return null;
+  final name = RegExp(r"\bname='([^']+)'").firstMatch(line)?[1];
+  final code = RegExp(r"\bversionCode='(\d+)'").firstMatch(line)?[1];
+  return name == null || code == null
+      ? null
+      : (package: name, versionCode: int.parse(code));
+}
+
+/// The package name and versionCode of [apk], read with aapt2 from the same
+/// build-tools as apksigner (aapt2 is native: no Java needed).
+Future<({String package, int versionCode})> readApkBadging(
+  File apk, {
+  required String appRoot,
+  required Map<String, String> environment,
+}) async {
+  final aapt2 = findBuildTool(appRoot, environment, 'aapt2');
+  if (aapt2 == null) {
+    throw const BuildToolUnavailable('aapt2 not found. $_sdkHint');
+  }
+  final ProcessResult result;
+  try {
+    result = await Process.run(aapt2, ['dump', 'badging', apk.path]);
+  } on ProcessException catch (e) {
+    throw BuildToolUnavailable('aapt2 at $aapt2 could not run: ${e.message}');
+  }
+  final badging = parseBadging('${result.stdout}');
+  if (result.exitCode != 0 || badging == null) {
+    throw PublishException(
+      'aapt2 could not read ${apk.path} (exit ${result.exitCode}): check that '
+      'the build finished.\n${cut('${result.stderr}\n${result.stdout}')}',
+    );
+  }
+  return badging;
+}
+
+/// Why [badging] does not fit the release being published, or `null` when it
+/// does. A null [build] skips the versionCode check; [folderFromGradle] means
+/// the folder is the applicationId, so the package must be the same.
+String? explainApkMismatch({
+  required ({String package, int versionCode}) badging,
+  required int? build,
+  required String folder,
+  required bool folderFromGradle,
+}) {
+  if (build != null && badging.versionCode != build) {
+    return 'The APK has versionCode ${badging.versionCode}, but this publish '
+        'is build $build.\nDevices would install it, still report '
+        '${badging.versionCode}, and be offered the same update forever\n'
+        '(with a forced update, the blocking screen would never clear).\n'
+        'Either the APK is stale (--apk or --no-build on an older build, or '
+        'an apk_path\nthe build_command did not rebuild, such as another '
+        'flavor), or the build_command\nsets its own --build-number. Build it '
+        'so it carries +$build from pubspec.yaml.';
+  }
+  if (folderFromGradle && badging.package != folder) {
+    return 'The APK is ${badging.package}, but the applicationId in '
+        'android/app/build.gradle(.kts)\nis $folder, the folder it would be '
+        'published to. The app looks for its releases\nunder its own package '
+        'name, so it would never see this one. Publish the right APK,\nor set '
+        '`folder:` under `supabase_app_distribution:` in pubspec.yaml.';
+  }
+  return null;
 }

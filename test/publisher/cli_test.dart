@@ -4,7 +4,9 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_app_distribution/src/publisher/apk.dart';
 import 'package:supabase_app_distribution/src/publisher/cli.dart';
+import 'package:supabase_app_distribution/src/publisher/project.dart';
 import 'package:supabase_app_distribution/src/publisher/storage.dart';
 import 'package:supabase_app_distribution/src/release_manifest.dart';
 
@@ -171,6 +173,9 @@ void main() {
     String cert = keyA,
     int apkBytes = 1000,
     String apkPath = defaultApkPath,
+    int? versionCode,
+    String package = folder,
+    bool aapt2 = true,
   }) => Publisher(
     root: app.path,
     environment:
@@ -191,6 +196,14 @@ void main() {
       return 0;
     },
     signingCert: (_) async => cert,
+    // By default the APK carries the version pubspec.yaml has when it is read,
+    // as a real build does.
+    apkBadging: (_) async => aapt2
+        ? (
+            package: package,
+            versionCode: versionCode ?? readPubspecVersion(pubspec('')).build!,
+          )
+        : throw const BuildToolUnavailable('aapt2 not found.'),
   ).run(args);
 
   test('first publish: builds, uploads the APK, then release.json, then '
@@ -202,7 +215,7 @@ void main() {
     const base = 'downloads_app/$folder';
     final latest = fake.manifest('$base/latest.json');
     expect(
-      utf8.decode(fake.objects['$base/1.0.0/release.json']!),
+      utf8.decode(fake.objects['$base/1.0.0/3/release.json']!),
       latest.encode(),
     );
     expect(latest.version, '1.0.0+3');
@@ -213,25 +226,25 @@ void main() {
     expect(latest.minSupportedBuild, isNull);
     expect(
       latest.url,
-      '${fake.url}/storage/v1/object/public/$base/1.0.0/app-release.apk',
+      '${fake.url}/storage/v1/object/public/$base/1.0.0/3/app-release.apk',
     );
     expect(fake.contentTypes, {
-      '$base/1.0.0/app-release.apk': apkType,
-      '$base/1.0.0/release.json': 'application/json',
+      '$base/1.0.0/3/app-release.apk': apkType,
+      '$base/1.0.0/3/release.json': 'application/json',
       '$base/latest.json': 'application/json',
     });
     final uploads = fake.log.where(
       (l) => l.startsWith('POST /storage/v1/object/'),
     );
     expect(uploads, [
-      'POST /storage/v1/object/$base/1.0.0/app-release.apk',
-      'POST /storage/v1/object/$base/1.0.0/release.json',
+      'POST /storage/v1/object/$base/1.0.0/3/app-release.apk',
+      'POST /storage/v1/object/$base/1.0.0/3/release.json',
       'POST /storage/v1/object/$base/latest.json',
     ]);
     // The pointer moves only after the APK was read back.
     expect(
       fake.log.indexOf(
-        'GET /storage/v1/object/public/$base/1.0.0/app-release.apk',
+        'GET /storage/v1/object/public/$base/1.0.0/3/app-release.apk',
       ),
       lessThan(fake.log.indexOf('POST /storage/v1/object/$base/latest.json')),
     );
@@ -284,7 +297,7 @@ void main() {
       0,
       reason: '$err',
     );
-    const key = 'downloads_app/$folder/1.0.0/app-release.apk';
+    const key = 'downloads_app/$folder/1.0.0/3/app-release.apk';
     expect(fake.objects[key]!.length, tusChunkSize + 1000);
     expect(fake.contentTypes[key], apkType);
     expect(fake.log.where((l) => l.startsWith('PATCH')), hasLength(2));
@@ -349,6 +362,68 @@ void main() {
     );
   });
 
+  test('a new build of the same version never touches the published '
+      'one', () async {
+    const old = 'downloads_app/$folder/1.4.0/12';
+    final before = {
+      '$old/app-release.apk': [1, 2, 3],
+      '$old/release.json': utf8.encode('{"build": 12}'),
+    };
+    fake.objects.addAll(before);
+    publish(
+      const ReleaseManifest(
+        semver: '1.4.0',
+        build: 12,
+        url: 'u',
+        sha256: 's',
+        signingCertSha256: keyA,
+      ),
+    );
+    pubspec('name: shop\nversion: 1.4.0+12\n');
+
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+
+    for (final MapEntry(:key, :value) in before.entries) {
+      expect(fake.objects[key], value);
+    }
+    expect(fake.log.where((l) => l.contains('/1.4.0/12/')), isEmpty);
+    expect(
+      fake.manifest('downloads_app/$folder/latest.json').url,
+      endsWith('/downloads_app/$folder/1.4.0/13/app-release.apk'),
+    );
+  });
+
+  test('refuses an APK whose versionCode is not the build published', () async {
+    publish(
+      const ReleaseManifest(semver: '1.4.0', build: 12, url: 'u', sha256: 's'),
+    );
+    pubspec('name: shop\nversion: 1.4.0+13\n');
+    File('${app.path}/old.apk').writeAsBytesSync([1]);
+
+    expect(await run(['--apk', 'old.apk', '--notes', 'x'], versionCode: 12), 1);
+    expect(
+      err.toString(),
+      allOf(contains('versionCode 12'), contains('build 13')),
+    );
+    expect(fake.objects.keys, ['downloads_app/$folder/latest.json']);
+  });
+
+  test('refuses an APK of another package than the applicationId', () async {
+    pubspec();
+    expect(await run(['--notes', 'x'], package: 'com.example.other'), 1);
+    expect(err.toString(), contains('The APK is com.example.other'));
+  });
+
+  test('without aapt2, stops once a release is out and warns before', () async {
+    pubspec();
+    expect(await run(['--notes', 'x'], aapt2: false), 0, reason: '$err');
+    expect(out.toString(), contains('versionCode of the APK was not checked'));
+
+    pubspec('name: shop\nversion: 1.0.0+4\n');
+    expect(await run(['--notes', 'x'], aapt2: false), 1);
+    expect(err.toString(), contains('cannot be checked without aapt2'));
+  });
+
   test('--no-build refuses a build that is already published', () async {
     publish(
       const ReleaseManifest(semver: '1.0.0', build: 7, url: 'u', sha256: 's'),
@@ -375,7 +450,10 @@ supabase_app_distribution:
       reason: '$err',
     );
     expect(builds, ['make apk']);
-    expect(fake.objects.keys, contains('other/$folder/1.0.0/app-release.apk'));
+    expect(
+      fake.objects.keys,
+      contains('other/$folder/1.0.0/1/app-release.apk'),
+    );
   });
 
   test('lists the APKs it finds when the build writes elsewhere', () async {
@@ -450,6 +528,19 @@ supabase_app_distribution:
       expect(await init([]), 0, reason: '$err');
       expect(out.toString(), contains('Already in place'));
       expect(out.toString(), contains('Bucket releases exists and is public'));
+
+      // Another bucket: the applied migration is never run again, so a new
+      // one is written next to it.
+      final first = migrations.single.path;
+      File(first).renameSync(
+        first.replaceFirst(RegExp(r'\d{14}_app'), '20000101000000_app'),
+      );
+      expect(await init(['--bucket', 'other']), 0, reason: '$err');
+      final now = Directory('${app.path}/supabase/migrations').listSync()
+        ..sort((a, b) => a.path.compareTo(b.path));
+      expect(now, hasLength(2));
+      expect(File(now.last.path).readAsStringSync(), "select 'other';\n");
+      expect(out.toString(), contains('differs (another bucket'));
     });
 
     test('fails clearly when the package has no SQL', () async {

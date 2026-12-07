@@ -5,7 +5,7 @@ import 'package:crypto/crypto.dart';
 
 import '../release_manifest.dart';
 import 'project.dart';
-import 'signing.dart';
+import 'apk.dart';
 import 'storage.dart';
 
 /// Runs a command, such as the build; returns its exit code.
@@ -113,8 +113,8 @@ class Publisher {
   /// A publisher for the app at [root] (default: the current directory).
   ///
   /// The other parameters replace the real environment, output, build
-  /// ([runCommand]), apksigner ([signingCert]) and package location
-  /// ([packageRoot]) in tests.
+  /// ([runCommand]), apksigner ([signingCert]), aapt2 ([apkBadging]) and
+  /// package location ([packageRoot]) in tests.
   Publisher({
     String? root,
     Map<String, String>? environment,
@@ -122,6 +122,7 @@ class Publisher {
     StringSink? err,
     CommandRunner? runCommand,
     Future<String> Function(File apk)? signingCert,
+    Future<({String package, int versionCode})> Function(File apk)? apkBadging,
     String? packageRoot,
   }) : root = root ?? Directory.current.path,
        environment = environment ?? Platform.environment,
@@ -129,6 +130,7 @@ class Publisher {
        err = err ?? stderr,
        _run = runCommand ?? _runInherited,
        _signingCert = signingCert,
+       _apkBadging = apkBadging,
        _packageRoot = packageRoot;
 
   /// The root of the Flutter app.
@@ -145,6 +147,8 @@ class Publisher {
 
   final CommandRunner _run;
   final Future<String> Function(File apk)? _signingCert;
+  final Future<({String package, int versionCode})> Function(File apk)?
+  _apkBadging;
   final String? _packageRoot;
 
   /// Runs the command line; returns the exit code.
@@ -213,14 +217,6 @@ class Publisher {
           '${published?.build ?? 'none'}).',
         );
       }
-      if (published?.semver == semver) {
-        out.writeln(
-          'Note: $semver is already published; its folder gets build '
-          '$buildNumber.\nRaise the version in pubspec.yaml for a separate '
-          'release.',
-        );
-      }
-
       // Also before the build: notes are what the update screen shows.
       final notes = options['--notes'] ?? _changelogNotes(semver);
 
@@ -292,16 +288,16 @@ class Publisher {
         out.writeln(
           'Checking the APK already at $apkPath; a real run builds a new one.',
         );
-      } else if (!building &&
-          apk.statSync().modified.isBefore(
-            File('$root/pubspec.yaml').statSync().modified,
-          )) {
-        out.writeln(
-          'warning: the APK is older than pubspec.yaml; it may be the build '
-          'of a previous version.',
-        );
       }
 
+      await _checkApk(
+        apk,
+        // The APK on disk predates the build a real run would make.
+        build: dryRun && building ? null : buildNumber,
+        folder: folder,
+        folderFromGradle: app.config['folder'] == null,
+        published: published != null,
+      );
       // Before any upload: an APK signed with the wrong key has no remote fix.
       final cert = await _checkSigning(
         apk,
@@ -312,7 +308,7 @@ class Publisher {
 
       final size = apk.lengthSync();
       final digest = await sha256.bind(apk.openRead()).first;
-      final apkObject = StorageLayout.apk(folder, semver);
+      final apkObject = StorageLayout.apk(folder, semver, buildNumber);
       final manifest = ReleaseManifest(
         semver: semver,
         build: buildNumber,
@@ -331,7 +327,7 @@ class Publisher {
         ..writeln('sha256   ${manifest.sha256}')
         ..writeln('target   ${app.bucket}/$apkObject')
         ..writeln(
-          '${StorageLayout.release(folder, semver)} and '
+          '${StorageLayout.release(folder, semver, buildNumber)} and '
           '${StorageLayout.latest(folder)}:',
         )
         ..writeln(json.trimRight().split('\n').map((l) => '  $l').join('\n'));
@@ -346,7 +342,7 @@ class Publisher {
       await storage.verifyApk(apkObject, size);
       out.writeln('APK confirmed at its public URL.');
       await storage.uploadText(
-        StorageLayout.release(folder, semver),
+        StorageLayout.release(folder, semver, buildNumber),
         json,
         'application/json',
       );
@@ -430,6 +426,45 @@ class Publisher {
     }
   }
 
+  /// Refuses an APK whose versionCode is not [build] (null: not checked) or,
+  /// with [folderFromGradle], whose package is not [folder].
+  Future<void> _checkApk(
+    File apk, {
+    required int? build,
+    required String folder,
+    required bool folderFromGradle,
+    required bool published,
+  }) async {
+    final ({String package, int versionCode}) badging;
+    try {
+      badging =
+          await (_apkBadging?.call(apk) ??
+              readApkBadging(apk, appRoot: root, environment: environment));
+    } on BuildToolUnavailable catch (e) {
+      // As for the signing key: once devices run a release, a wrong
+      // versionCode would re-offer the update forever, so stop; before the
+      // first release there is no one to strand, so warn.
+      if (published) {
+        throw PublishException(
+          '${e.message}\n\nThe versionCode of the APK cannot be checked '
+          'without aapt2, so nothing was published.',
+        );
+      }
+      out.writeln(
+        'warning: ${e.message}\nThe versionCode of the APK was not checked.',
+      );
+      return;
+    }
+    final problem = explainApkMismatch(
+      badging: badging,
+      build: build,
+      folder: folder,
+      folderFromGradle: folderFromGradle,
+    );
+    if (problem != null) throw PublishException(problem);
+    out.writeln('APK ${badging.package}, versionCode ${badging.versionCode}.');
+  }
+
   /// The signing key to record in the manifest, after refusing one that
   /// differs from the pinned key.
   Future<String?> _checkSigning(
@@ -455,7 +490,7 @@ class Publisher {
       cert =
           await (_signingCert?.call(apk) ??
               readSigningCert(apk, appRoot: root, environment: environment));
-    } on ApksignerUnavailable catch (e) {
+    } on BuildToolUnavailable catch (e) {
       // With a pin, an unchecked key could break every installed app with no
       // remote fix: stop. Without one there is nothing to compare yet, so
       // warn and let the next publish that can run apksigner record the key.
@@ -526,16 +561,19 @@ class Publisher {
       StorageLayout.defaultBucket,
     );
     final migrations = Directory('$root/supabase/migrations');
-    final existing = migrations.existsSync()
-        ? migrations
-              .listSync()
-              .whereType<File>()
-              .where((f) => f.path.endsWith('_app_distribution.sql'))
-              .toList()
-        : const <File>[];
+    // The newest by name, which starts with its timestamp.
+    final latest = migrations.existsSync()
+        ? (migrations
+                  .listSync()
+                  .whereType<File>()
+                  .where((f) => f.path.endsWith('_app_distribution.sql'))
+                  .toList()
+                ..sort((a, b) => a.path.compareTo(b.path)))
+              .lastOrNull
+        : null;
     final String migration;
-    if (existing.isNotEmpty) {
-      migration = existing.first.path;
+    if (latest != null && latest.readAsStringSync() == sql) {
+      migration = latest.path;
       out.writeln('Already in place: $migration');
     } else {
       final t = DateTime.now().toUtc();
@@ -546,6 +584,13 @@ class Publisher {
       File('$root/$migration')
         ..parent.createSync(recursive: true)
         ..writeAsStringSync(sql);
+      // A changed bucket or a newer SQL needs a migration of its own: an
+      // applied one is never run again.
+      if (latest != null) {
+        out.writeln(
+          '${latest.path} differs (another bucket or an older SQL setup).',
+        );
+      }
       out.writeln('Wrote $migration (bucket ${app.bucket}).');
     }
 

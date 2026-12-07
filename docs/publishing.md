@@ -56,12 +56,16 @@ In this order, and each step stops the publish when it fails:
    the build, not halfway through the upload.
 4. Writes the new build number to `pubspec.yaml` if it changed, and builds:
    `flutter build apk --release`, or your `build_command`.
-5. Checks the signing key of the APK (see below).
-6. Uploads `<folder>/<semver>/app-release.apk` (in 6 MB resumable chunks above
-   6 MB) and reads it back through its public URL to confirm the size.
-7. Uploads `<folder>/<semver>/release.json`, then `<folder>/latest.json`: the
-   same manifest, the pointer last, so devices never see a release whose APK
-   is not there.
+5. Checks the APK with `aapt2`: its versionCode must be the build being
+   published, and, when the folder is the default, its package must be the
+   `applicationId`. Then checks its signing key (see below).
+6. Uploads `<folder>/<semver>/<build>/app-release.apk` (in 6 MB resumable
+   chunks above 6 MB) and reads it back through its public URL to confirm the
+   size. Each build gets its own folder, so a published APK is never
+   overwritten.
+7. Uploads `<folder>/<semver>/<build>/release.json`, then
+   `<folder>/latest.json`: the same manifest, the pointer last, so devices
+   never see a release whose APK is not there.
 
 ## Options
 
@@ -116,11 +120,18 @@ never the semver: as text, `1.9.0` comes after `1.10.0`.
 - If the local build number is not above the published one, the publisher sets
   it to the published build + 1 in `pubspec.yaml` (only that line changes) and
   says so. Commit the change.
-- The semver is yours to edit. Publishing the same semver again replaces that
-  version's folder with the new build.
+- The semver is yours to edit. A new build of the same semver gets a folder of
+  its own; nothing already published is replaced.
 - With `--no-build` or `--apk` the APK already carries its version, so a stale
   build number is refused instead: Android would not install it over the
   current one, and the app would not offer it.
+- The APK's own versionCode must equal the build being published. An older APK
+  (`--apk`, `--no-build`) or a `build_command` that passes its own
+  `--build-number` is refused: devices would install it, still report the old
+  build, and be offered the same update forever. This reads the APK with
+  `aapt2` from the Android SDK build-tools, next to `apksigner`. Without
+  `aapt2` the publish stops once a release is out, and only warns before the
+  first one.
 
 ## Signing key
 
@@ -166,8 +177,11 @@ The settings come from environment variables, so a job needs no `.env`:
   with:
     channel: stable
 - run: flutter pub get
-- run: dart run supabase_app_distribution --notes "${{ github.event.release.body }}"
+- run: dart run supabase_app_distribution --notes "$NOTES"
   env:
+    # Through the environment, never `${{ }}` inside `run:`: a generated
+    # release body carries other people's PR titles, which the shell would run.
+    NOTES: ${{ github.event.release.body }}
     SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
     SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
     SUPABASE_PUBLISHER_EMAIL: ${{ secrets.SUPABASE_PUBLISHER_EMAIL }}
