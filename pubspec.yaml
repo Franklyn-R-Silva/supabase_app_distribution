@@ -16,7 +16,9 @@ topics:
 
 environment:
   sdk: ^3.8.0
-  flutter: ">=3.32.0"
+  # The Android plugin uses the plugin template of Flutter 3.44+, which has no
+  # kotlin-android: from 3.44 on, Flutter applies Kotlin to such plugins.
+  flutter: ">=3.44.0"
 
 dependencies:
   # SHA-256 of the APK: the publisher writes it, the app checks the download.

@@ -1,6 +1,6 @@
 # supabase_app_distribution
 
-> Firebase App Distribution style updates for Android Flutter apps, hosted on Supabase Storage. A command-line publisher builds the release APK, bumps the build number and uploads it with a JSON manifest to a public bucket; the app reads the manifest, downloads the APK, checks its SHA-256 and opens the Android installer. Depends on `supabase` (the pure Dart client). Flutter 3.32 or later; Android only.
+> Firebase App Distribution style updates for Android Flutter apps, hosted on Supabase Storage. A command-line publisher builds the release APK, bumps the build number and uploads it with a JSON manifest to a public bucket; the app reads the manifest, downloads the APK, checks its SHA-256 and opens the Android installer. Depends on `supabase` (the pure Dart client). Flutter 3.44 or later; Android only.
 
 Install with `flutter pub add supabase_app_distribution` and import `package:supabase_app_distribution/supabase_app_distribution.dart`. Key facts:
 
