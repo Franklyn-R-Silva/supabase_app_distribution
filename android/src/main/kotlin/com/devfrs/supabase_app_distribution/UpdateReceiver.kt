@@ -7,11 +7,16 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.os.Build
 import android.util.Log
 
 /**
- * Reopens the app after it updated itself.
+ * Receives the install status of the plugin's session, and reopens the app
+ * after it updated itself. Not exported: only the system reaches it, through
+ * `MY_PACKAGE_REPLACED` or the plugin's own PendingIntent.
+ *
+ * Reopening:
  *
  * Replacing the package kills the process, and the new one starts in the
  * background, where Android 10+ silently blocks opening an activity unless the
@@ -26,6 +31,13 @@ import android.util.Log
 class UpdateReceiver : BroadcastReceiver() {
 
     companion object {
+        /** Action of the plugin's install-status PendingIntent. */
+        const val INSTALL_STATUS = "com.devfrs.supabase_app_distribution.INSTALL_STATUS"
+
+        /** Set by the plugin while an install call waits for its status. */
+        @Volatile
+        var statusListener: ((Intent) -> Unit)? = null
+
         private const val TAG = "SupabaseAppDistribution"
         private const val PREFS = "supabase_app_distribution"
         private const val REOPEN_UNTIL = "reopen_until"
@@ -53,6 +65,17 @@ class UpdateReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == INSTALL_STATUS) {
+            val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+            // Failed or cancelled: no replacement is coming, so the mark must not
+            // reopen the app on an install it did not start. Even with no call
+            // waiting any more (a cancelled confirmation).
+            if (status != PackageInstaller.STATUS_PENDING_USER_ACTION && status != PackageInstaller.STATUS_SUCCESS) {
+                clearReopen(context)
+            }
+            statusListener?.invoke(intent)
+            return
+        }
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val until = prefs(context).getLong(REOPEN_UNTIL, 0L)
         clearReopen(context) // One mark, one replacement, whatever the outcome.

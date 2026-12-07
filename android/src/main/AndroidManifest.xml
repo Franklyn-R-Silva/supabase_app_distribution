@@ -10,8 +10,9 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <application>
-        <!-- Not exported: MY_PACKAGE_REPLACED comes from the system, which
-             reaches it anyway, and no other app needs to. -->
+        <!-- Not exported, so no other app can reach it: MY_PACKAGE_REPLACED
+             comes from the system, and the install status through the
+             plugin's own explicit PendingIntent. -->
         <receiver
             android:name="com.devfrs.supabase_app_distribution.UpdateReceiver"
             android:exported="false">

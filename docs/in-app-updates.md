@@ -146,7 +146,8 @@ The plugin's manifest is merged into the app's:
 - `INTERNET`;
 - `REQUEST_INSTALL_PACKAGES`, to start an installation;
 - `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, for silent updates (below);
-- a receiver for `MY_PACKAGE_REPLACED`, to reopen the app after its update.
+- a non-exported receiver for the installer's status and for
+  `MY_PACKAGE_REPLACED`, to reopen the app after its update.
 
 There is no `FileProvider`: the APK is written into a `PackageInstaller`
 session by the app itself, not opened by another app through a URI.
