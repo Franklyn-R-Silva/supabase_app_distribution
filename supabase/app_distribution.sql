@@ -1,0 +1,139 @@
+-- supabase_app_distribution: the Storage side.
+--
+-- Run this whole file in the SQL editor or as a migration. It is re-runnable:
+-- running it again changes nothing that is already right.
+--
+-- It creates the public bucket the publisher uploads releases to and the apps
+-- download them from, and decides who may write to it. Read is public: an app
+-- fetches latest.json and the APK by URL, signed in or not. Write is for an
+-- explicit list of publishers: user accounts, not e-mail addresses, so an
+-- address nobody has signed up with yet cannot be claimed by whoever signs up
+-- first. The person signs up, then:
+--
+--   insert into public.app_distribution_publishers (user_id)
+--   select id from auth.users where email = 'you@example.com';
+--
+-- The publisher signs in as that user, so its uploads carry the user's own
+-- token and go through the policies below. Revoking is one delete:
+--
+--   delete from public.app_distribution_publishers
+--    where user_id = (select id from auth.users where email = 'you@example.com');
+--
+-- Why not the service_role key: it bypasses RLS on the whole database, so a
+-- copy leaked from someone's .env reads and writes every table and bucket, not
+-- only this one; and it is shared, so taking it from one person means rotating
+-- it for every server that uses it. A list in the database names each
+-- publisher and drops one with a delete.
+--
+-- Why not "any signed-in user": every user of the app could then publish an
+-- APK to every device that installs from this bucket. A swapped APK is
+-- arbitrary code on those devices, which is the worst failure this package
+-- can have.
+
+-- =============================================================================
+-- The bucket
+-- =============================================================================
+
+-- The bucket's name. This literal is the only place this file names it:
+-- `dart run supabase_app_distribution init` replaces it with the name set in
+-- the app's pubspec.yaml (bucket:) or with --bucket. To use another name by
+-- hand, edit it here before running the file.
+create or replace function public.app_distribution_bucket()
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select 'downloads_app'::text
+$$;
+
+-- Public, so apps download by URL without a policy or a token. Only the files
+-- the publisher writes are allowed. No size limit of its own: the project's
+-- global limit applies (50 MB on the Free plan; raise it in Storage settings,
+-- and on self-hosted in the storage server and the proxy in front of it), and
+-- an APK has no size a bucket limit could rightly cap.
+-- An existing bucket is made public and keeps its limits.
+insert into storage.buckets (id, name, public, allowed_mime_types)
+select b, b, true, array['application/vnd.android.package-archive', 'application/json']
+  from public.app_distribution_bucket() b
+on conflict (id) do update set public = true;
+
+-- =============================================================================
+-- Who may publish
+-- =============================================================================
+
+-- Keyed by the account: changing an e-mail address neither gives nor takes
+-- the right to publish, and deleting the user removes them from the list.
+create table if not exists public.app_distribution_publishers (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+comment on table public.app_distribution_publishers is
+  'Users who may write to the app distribution bucket. An explicit list: publishing an APK is a release task, not something a role should grant.';
+
+-- RLS on and no policy: apps can neither read nor change the list. The
+-- function below reads it as its owner.
+alter table public.app_distribution_publishers enable row level security;
+
+-- Older Supabase projects grant everything on new tables in public to anon,
+-- authenticated and service_role by default, so revoking from public alone is
+-- not enough. service_role gets back what server code needs to manage the list.
+revoke all on table public.app_distribution_publishers from public, anon, authenticated, service_role;
+grant select, insert, update, delete on table public.app_distribution_publishers to service_role;
+
+-- Whether the signed-in user is a publisher. security definer so the policies
+-- can read the list, which the caller cannot; an empty search_path so nothing
+-- the caller creates can stand in for the names it uses.
+create or replace function public.app_distribution_is_publisher()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (select 1 from public.app_distribution_publishers p where p.user_id = auth.uid())
+$$;
+
+-- =============================================================================
+-- Writes to the bucket
+-- =============================================================================
+
+-- Publishers only. The bucket being public covers reads by URL; listing,
+-- overwriting and deleting go through storage.objects, and an upsert (how
+-- latest.json is replaced on every publish) needs select, insert and update.
+-- Each check is wrapped in a select so Postgres runs it once per statement,
+-- not once per row.
+drop policy if exists "app_distribution: publishers list" on storage.objects;
+create policy "app_distribution: publishers list"
+  on storage.objects for select to authenticated
+  using (bucket_id = (select public.app_distribution_bucket()) and (select public.app_distribution_is_publisher()));
+
+drop policy if exists "app_distribution: publishers upload" on storage.objects;
+create policy "app_distribution: publishers upload"
+  on storage.objects for insert to authenticated
+  with check (bucket_id = (select public.app_distribution_bucket()) and (select public.app_distribution_is_publisher()));
+
+-- with check too, so an update cannot move an object out of the bucket.
+drop policy if exists "app_distribution: publishers overwrite" on storage.objects;
+create policy "app_distribution: publishers overwrite"
+  on storage.objects for update to authenticated
+  using (bucket_id = (select public.app_distribution_bucket()) and (select public.app_distribution_is_publisher()))
+  with check (bucket_id = (select public.app_distribution_bucket()) and (select public.app_distribution_is_publisher()));
+
+drop policy if exists "app_distribution: publishers delete" on storage.objects;
+create policy "app_distribution: publishers delete"
+  on storage.objects for delete to authenticated
+  using (bucket_id = (select public.app_distribution_bucket()) and (select public.app_distribution_is_publisher()));
+
+-- =============================================================================
+-- Who may call what
+-- =============================================================================
+
+-- The policies run these as the signed-in caller, so authenticated needs
+-- them; anon writes nothing, so it does not. Revoked from the roles by name
+-- too, as older projects grant execute on new functions to each by default.
+revoke all on function public.app_distribution_bucket(), public.app_distribution_is_publisher()
+  from public, anon, authenticated, service_role;
+grant execute on function public.app_distribution_bucket(), public.app_distribution_is_publisher()
+  to authenticated;
