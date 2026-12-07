@@ -9,10 +9,10 @@ import 'dart:convert';
 /// ```
 ///
 /// `<folder>` defaults to the Android application id, which both sides know
-/// without configuration: the publisher reads it from the APK, the app from
-/// its own package.
+/// without configuration: the publisher reads it from
+/// `android/app/build.gradle(.kts)`, the app from its own package.
 abstract final class StorageLayout {
-  /// The public bucket every app shares, one folder per app.
+  /// The default public bucket, one folder per app; apps may choose another.
   static const String defaultBucket = 'downloads_app';
 
   /// The fixed address apps poll, overwritten on every publish.
@@ -42,13 +42,12 @@ class ReleaseManifest {
     this.sizeBytes = 0,
     this.publishedAt,
     this.notes = '',
-    this.mandatory = false,
     this.minSupportedBuild,
     this.signingCertSha256,
   });
 
-  /// The fields without which the manifest is useless.
-  static const List<String> requiredFields = [
+  // The fields without which the manifest is useless.
+  static const List<String> _requiredFields = [
     'semver',
     'build',
     'url',
@@ -61,7 +60,7 @@ class ReleaseManifest {
   /// Lenient where a hand edit in Supabase Studio would otherwise stop the
   /// whole fleet from updating: `"7"` is accepted as build 7.
   factory ReleaseManifest.fromJson(Map<String, Object?> json) {
-    final missing = requiredFields.where((f) => _text(json[f]) == null);
+    final missing = _requiredFields.where((f) => _text(json[f]) == null);
     if (missing.isNotEmpty) {
       throw FormatException(
         'The release manifest is missing: ${missing.join(', ')}.',
@@ -84,7 +83,6 @@ class ReleaseManifest {
       publishedAt: DateTime.tryParse(_text(json['publishedAt']) ?? ''),
       notes: _text(json['notes']) ?? '',
       // Absent means optional: only a release someone marked blocks the app.
-      mandatory: json['mandatory'] == true,
       minSupportedBuild: _int(json['minSupportedBuild']),
       signingCertSha256: _text(json['signingCertSha256'])?.toLowerCase(),
     );
@@ -120,10 +118,9 @@ class ReleaseManifest {
   /// Release notes shown to the user.
   final String notes;
 
-  /// Whether the app must not let the user postpone this release.
-  final bool mandatory;
-
-  /// Builds below this one must update before they can be used.
+  /// Builds below this one must update before they can be used. A mandatory
+  /// release sets it to its own [build]; the publisher never lowers it, so a
+  /// forced update stays forced after a newer optional release.
   final int? minSupportedBuild;
 
   /// SHA-256 of the signing certificate, so the next publish can refuse an
@@ -136,8 +133,8 @@ class ReleaseManifest {
   /// Whether an app running [installedBuild] has to update before use.
   bool isRequiredFor(int installedBuild) =>
       installedBuild < build &&
-      (mandatory ||
-          (minSupportedBuild != null && installedBuild < minSupportedBuild!));
+      minSupportedBuild != null &&
+      installedBuild < minSupportedBuild!;
 
   /// The JSON object written to Storage.
   Map<String, Object?> toJson() => {
@@ -149,7 +146,6 @@ class ReleaseManifest {
     'sha256': sha256,
     'publishedAt': publishedAt == null ? null : _date(publishedAt!),
     'notes': notes,
-    'mandatory': mandatory,
     'minSupportedBuild': minSupportedBuild,
     'signingCertSha256': signingCertSha256,
   };
