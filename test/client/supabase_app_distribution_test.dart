@@ -13,14 +13,19 @@ const _channel = MethodChannel('supabase_app_distribution');
 const _apkUrl = 'https://cdn.example.com/app-release.apk';
 final _apkBytes = List<int>.generate(1000, (i) => i % 256);
 
-ReleaseManifest _release({int build = 8, int? size, String? sha}) =>
-    ReleaseManifest(
-      semver: '1.1.0',
-      build: build,
-      url: _apkUrl,
-      sha256: sha ?? sha256.convert(_apkBytes).toString(),
-      sizeBytes: size ?? _apkBytes.length,
-    );
+ReleaseManifest _release({
+  int build = 8,
+  int? size,
+  String? sha,
+  int? minSupportedBuild,
+}) => ReleaseManifest(
+  semver: '1.1.0',
+  build: build,
+  url: _apkUrl,
+  sha256: sha ?? sha256.convert(_apkBytes).toString(),
+  sizeBytes: size ?? _apkBytes.length,
+  minSupportedBuild: minSupportedBuild,
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -113,11 +118,13 @@ void main() {
       }
     });
 
-    test('deletes the APK of the installed update once up to date', () async {
+    test('deletes leftover downloads once up to date', () async {
       final apk = File('${cache.path}/supabase_app_distribution.apk')
         ..writeAsBytesSync(_apkBytes);
+      final part = File('${apk.path}.part')..writeAsBytesSync([1, 2]);
       await check(() => http.Response(_release(build: 7).encode(), 200));
       expect(apk.existsSync(), isFalse);
+      expect(part.existsSync(), isFalse);
     });
 
     test('is null while nothing is published (Storage answers 400)', () async {
@@ -159,6 +166,42 @@ void main() {
           ),
         ),
       );
+    });
+
+    group('offline', () {
+      http.Response offline() => throw http.ClientException('offline');
+      Matcher failsOnNetwork() => throwsA(
+        isA<UpdateException>().having(
+          (e) => e.failure,
+          'failure',
+          UpdateFailure.network,
+        ),
+      );
+
+      test('a forced update seen before still blocks', () async {
+        final forced = _release(build: 9, minSupportedBuild: 9);
+        await check(() => http.Response(forced.encode(), 200));
+        final (release, _) = await check(offline);
+        expect(release?.build, 9);
+        expect(release?.isRequiredFor(7), isTrue);
+      });
+
+      test('an optional update seen before does not', () async {
+        await check(() => http.Response(_release().encode(), 200));
+        await expectLater(check(offline), failsOnNetwork());
+      });
+
+      test('the last manifest read is what counts', () async {
+        await check(
+          () => http.Response(
+            _release(build: 9, minSupportedBuild: 9).encode(),
+            200,
+          ),
+        );
+        // Mirrored as is: the publisher never lowers the floor itself.
+        await check(() => http.Response(_release(build: 10).encode(), 200));
+        await expectLater(check(offline), failsOnNetwork());
+      });
     });
 
     test('is null outside Android, without touching the platform', () async {

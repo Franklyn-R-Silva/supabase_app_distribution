@@ -60,6 +60,11 @@ foreground.
   that is, the installed build is below the release's `minSupportedBuild` (the
   publisher's `--mandatory` sets it), the app is replaced by a screen that
   cannot be dismissed. Back leaves the app instead of entering it.
+- **Offline**: the last `latest.json` read is kept in the app's cache. When a
+  check fails and that release is required for the installed build, the
+  blocking screen shows anyway; "Update" then fails until there is a
+  connection, and the next resume checks again. Clearing the app's cache
+  forgets it until the next successful check.
 - **Failures**: an automatic check that fails (no signal, server down) stays
   silent and is retried on the next resume. A failed download or install shows
   why, and "Try again".
@@ -107,7 +112,12 @@ if (release != null) {
 
 `download` streams to the app's private cache, rejects a file whose size or
 SHA-256 differs from the manifest, and reuses an intact APK already
-downloaded. `install` may never return: a silent update ends the process.
+downloaded.
+
+`install` may never return: a silent update ends the process. Otherwise it
+returns as soon as Android shows its confirmation. What happens after that
+(the user cancels, or Android fails and says why on its own screen) is not
+reported to the app; `UpdateGate` simply offers "Update" again.
 
 Failures are `UpdateException`s; `failure` says who can fix them:
 
@@ -118,10 +128,16 @@ Failures are `UpdateException`s; `failure` says who can fix them:
 | `apkUnavailable` | The manifest points at an APK the server refuses (4xx) | Publish again |
 | `corrupted` | The download does not match the manifest | Try again |
 | `signatureMismatch` | The APK is signed with another key | Uninstall and install by hand |
-| `installFailed` | Android refused it (storage, cancelled, …) | See the message |
+| `installFailed` | Android refused it before asking the user (storage, …) | See the message |
+
+`signatureMismatch` and `installFailed` come from a silent update or a
+session Android refused up front; after a confirmation, Android reports the
+failure itself.
 
 When nothing is published yet, `checkForUpdate` returns `null`, not an error.
-A bucket that does not exist is an error.
+A bucket that does not exist is an error. When the check fails but the last
+manifest read is required for the installed build, `checkForUpdate` returns
+that manifest instead of throwing, so a forced update holds offline.
 
 ## Android
 
@@ -186,8 +202,9 @@ translate or replace them.
 ### Signing key
 
 Android only replaces an app with an APK signed by the same key. With another
-key the install fails with `signatureMismatch`, and no update can fix it: each
-user has to uninstall the app and install the new version by hand. Keep the
+key the install fails (with `signatureMismatch` on a silent update, on
+Android's own screen otherwise), and no update can fix it: each user has to
+uninstall the app and install the new version by hand. Keep the
 release keystore safe.
 
 ### Google Play

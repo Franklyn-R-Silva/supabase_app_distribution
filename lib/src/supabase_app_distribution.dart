@@ -99,10 +99,42 @@ class SupabaseAppDistribution {
   /// The published release when it is newer than the installed build, else
   /// `null` (also outside Android and when nothing is published yet).
   ///
+  /// When the check fails but the last manifest read is required for the
+  /// installed build ([ReleaseManifest.isRequiredFor]), that one is returned
+  /// instead, so a forced update holds offline too.
+  ///
   /// Throws [UpdateException].
   Future<ReleaseManifest?> checkForUpdate() async {
     if (!_isAndroid) return null;
     final info = await _info;
+    final installed = info['build']! as int;
+    final saved = File('${info['cacheDir']}/supabase_app_distribution.json');
+
+    final ReleaseManifest? release;
+    try {
+      release = await _latest(info);
+    } on UpdateException {
+      final last = await _read(saved);
+      if (last != null && last.isRequiredFor(installed)) return last;
+      rethrow;
+    }
+    if (release == null) return null;
+
+    // Mirrors the latest manifest: the publisher never lowers
+    // minSupportedBuild, so this never loosens a forced update.
+    final text = release.encode();
+    await _quietly(() => saved.writeAsString(text));
+    if (release.build > installed) return release;
+    // Up to date: the APK of the update just installed, and any download cut
+    // short, are dead weight.
+    final apk = _apk(info);
+    await _quietly(apk.delete);
+    await _quietly(File('${apk.path}.part').delete);
+    return null;
+  }
+
+  // `null` while nothing is published.
+  Future<ReleaseManifest?> _latest(Map<String, Object?> info) async {
     final path = StorageLayout.latest(folder ?? info['packageName']! as String);
     final url = Uri.parse(client.storage.from(bucket).getPublicUrl(path));
 
@@ -128,10 +160,8 @@ class SupabaseAppDistribution {
         'Storage answered HTTP ${response.statusCode} for $url.',
       );
     }
-
-    final ReleaseManifest release;
     try {
-      release = ReleaseManifest.decode(utf8.decode(response.bodyBytes));
+      return ReleaseManifest.decode(utf8.decode(response.bodyBytes));
     } on FormatException catch (e) {
       // The known case is a proxy answering with an HTML page and a 200.
       throw UpdateException(
@@ -139,15 +169,23 @@ class SupabaseAppDistribution {
         '$url is not a release manifest: ${e.message}',
       );
     }
-    if (release.build > (info['build']! as int)) return release;
+  }
 
-    // Up to date: the APK of the update just installed is dead weight.
+  static Future<ReleaseManifest?> _read(File file) async {
     try {
-      await _apk(info).delete();
-    } on FileSystemException {
-      // Not there, or not deletable: cleanup must never break the check.
+      return ReleaseManifest.decode(await file.readAsString());
+    } on Exception {
+      return null; // Never saved, or unreadable.
     }
-    return null;
+  }
+
+  // Cache files are a convenience: a disk error must never break the check.
+  static Future<void> _quietly(Future<Object?> Function() io) async {
+    try {
+      await io();
+    } on FileSystemException {
+      // Ignored.
+    }
   }
 
   // Storage answers a missing object with HTTP 400 and `"error":"not_found"`
@@ -252,7 +290,8 @@ class SupabaseAppDistribution {
   /// On Android 12+ with "Install unknown apps" allowed, the update is silent
   /// and Android closes the app to replace it, so this may never return; the
   /// app reopens by itself. Otherwise this returns once the system's
-  /// confirmation is on screen.
+  /// confirmation is on screen; a cancel or a failure after that is shown by
+  /// Android, not reported here.
   ///
   /// Throws [UpdateException], or [UnsupportedError] outside Android.
   Future<void> install(File apk) async {
