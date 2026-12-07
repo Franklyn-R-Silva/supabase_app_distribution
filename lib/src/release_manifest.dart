@@ -1,0 +1,178 @@
+import 'dart:convert';
+
+/// Where a release lives in Supabase Storage.
+///
+/// ```text
+/// downloads_app/<folder>/latest.json               <- the pointer apps read
+/// downloads_app/<folder>/<semver>/release.json     <- history, same content
+/// downloads_app/<folder>/<semver>/app-release.apk
+/// ```
+///
+/// `<folder>` defaults to the Android application id, which both sides know
+/// without configuration: the publisher reads it from the APK, the app from
+/// its own package.
+abstract final class StorageLayout {
+  /// The public bucket every app shares, one folder per app.
+  static const String defaultBucket = 'downloads_app';
+
+  /// The fixed address apps poll, overwritten on every publish.
+  static String latest(String folder) => '$folder/latest.json';
+
+  /// The manifest kept next to each version's APK.
+  static String release(String folder, String semver) =>
+      '$folder/$semver/release.json';
+
+  /// The APK of one version.
+  static String apk(String folder, String semver) =>
+      '$folder/$semver/app-release.apk';
+}
+
+/// The manifest the publisher writes and the app reads.
+///
+/// `build` is what decides which release is newer: it is the Android
+/// `versionCode`, which only grows, while comparing `1.9.0` with `1.10.0` as
+/// text gives the wrong answer.
+class ReleaseManifest {
+  /// Creates a manifest.
+  const ReleaseManifest({
+    required this.semver,
+    required this.build,
+    required this.url,
+    required this.sha256,
+    this.sizeBytes = 0,
+    this.publishedAt,
+    this.notes = '',
+    this.mandatory = false,
+    this.minSupportedBuild,
+    this.signingCertSha256,
+  });
+
+  /// The fields without which the manifest is useless.
+  static const List<String> requiredFields = [
+    'semver',
+    'build',
+    'url',
+    'sha256',
+  ];
+
+  /// Reads a manifest, throwing [FormatException] when a required field is
+  /// missing, blank or of the wrong type.
+  ///
+  /// Lenient where a hand edit in Supabase Studio would otherwise stop the
+  /// whole fleet from updating: `"7"` is accepted as build 7.
+  factory ReleaseManifest.fromJson(Map<String, Object?> json) {
+    final missing = requiredFields.where((f) => _text(json[f]) == null);
+    if (missing.isNotEmpty) {
+      throw FormatException(
+        'The release manifest is missing: ${missing.join(', ')}.',
+      );
+    }
+    final build = _int(json['build']);
+    if (build == null) {
+      throw FormatException(
+        'The release manifest build is not an integer: "${json['build']}".',
+      );
+    }
+    return ReleaseManifest(
+      semver: _text(json['semver'])!,
+      build: build,
+      url: _text(json['url'])!,
+      sha256: _text(json['sha256'])!.toLowerCase(),
+      // Zero means "not stated": the SHA-256 is the real check.
+      sizeBytes: _int(json['sizeBytes']) ?? 0,
+      // A bad date is display only, not a reason to drop the update.
+      publishedAt: DateTime.tryParse(_text(json['publishedAt']) ?? ''),
+      notes: _text(json['notes']) ?? '',
+      // Absent means optional: only a release someone marked blocks the app.
+      mandatory: json['mandatory'] == true,
+      minSupportedBuild: _int(json['minSupportedBuild']),
+      signingCertSha256: _text(json['signingCertSha256'])?.toLowerCase(),
+    );
+  }
+
+  /// Parses the text of a `latest.json` or `release.json`.
+  factory ReleaseManifest.decode(String source) {
+    final json = jsonDecode(source);
+    if (json is! Map<String, Object?>) {
+      throw const FormatException('The release manifest is not a JSON object.');
+    }
+    return ReleaseManifest.fromJson(json);
+  }
+
+  /// Human version, such as `1.4.0`.
+  final String semver;
+
+  /// Android `versionCode`; the number that is compared.
+  final int build;
+
+  /// Public URL of the APK.
+  final String url;
+
+  /// SHA-256 of the APK, lowercase hex.
+  final String sha256;
+
+  /// APK size in bytes, `0` when unknown.
+  final int sizeBytes;
+
+  /// Local calendar date of the publication.
+  final DateTime? publishedAt;
+
+  /// Release notes shown to the user.
+  final String notes;
+
+  /// Whether the app must not let the user postpone this release.
+  final bool mandatory;
+
+  /// Builds below this one must update before they can be used.
+  final int? minSupportedBuild;
+
+  /// SHA-256 of the signing certificate, so the next publish can refuse an
+  /// APK signed with another key (Android would refuse to install it).
+  final String? signingCertSha256;
+
+  /// `semver+build`, as in pubspec.yaml.
+  String get version => '$semver+$build';
+
+  /// Whether an app running [installedBuild] has to update before use.
+  bool isRequiredFor(int installedBuild) =>
+      installedBuild < build &&
+      (mandatory ||
+          (minSupportedBuild != null && installedBuild < minSupportedBuild!));
+
+  /// The JSON object written to Storage.
+  Map<String, Object?> toJson() => {
+    'version': version,
+    'semver': semver,
+    'build': build,
+    'url': url,
+    'sizeBytes': sizeBytes,
+    'sha256': sha256,
+    'publishedAt': publishedAt == null ? null : _date(publishedAt!),
+    'notes': notes,
+    'mandatory': mandatory,
+    'minSupportedBuild': minSupportedBuild,
+    'signingCertSha256': signingCertSha256,
+  };
+
+  /// The file content: indented JSON ending in a newline.
+  String encode() =>
+      '${const JsonEncoder.withIndent('  ').convert(toJson())}\n';
+
+  // `YYYY-MM-DD` in local time: at 9 p.m. in Brazil UTC is already tomorrow.
+  static String _date(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-'
+      '${d.month.toString().padLeft(2, '0')}-'
+      '${d.day.toString().padLeft(2, '0')}';
+
+  static String? _text(Object? value) {
+    final text = value?.toString().trim() ?? '';
+    return text.isEmpty ? null : text;
+  }
+
+  static int? _int(Object? value) => switch (value) {
+    final int v => v,
+    final double v when v == v.roundToDouble() => v.round(),
+    final String v => int.tryParse(v.trim()),
+    _ => null,
+  };
+}

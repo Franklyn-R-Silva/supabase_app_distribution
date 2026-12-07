@@ -1,0 +1,43 @@
+name: supabase_app_distribution
+description: >-
+  Ship Android APKs from Supabase Storage: one command builds, versions and
+  publishes; the app checks, downloads and installs the update by itself.
+version: 0.1.0
+homepage: https://devfrs.com
+repository: https://github.com/Franklyn-R-Silva/supabase_app_distribution
+issue_tracker: https://github.com/Franklyn-R-Silva/supabase_app_distribution/issues
+documentation: https://github.com/Franklyn-R-Silva/supabase_app_distribution/tree/main/docs
+topics:
+  - supabase
+  - app-update
+  - ota
+  - android
+  - distribution
+
+environment:
+  sdk: ^3.8.0
+  flutter: ">=3.32.0"
+
+dependencies:
+  # SHA-256 of the APK: the publisher writes it, the app checks the download.
+  crypto: ^3.0.3
+  flutter:
+    sdk: flutter
+  http: ^1.2.0
+  # The pure Dart client: supabase_flutter apps pass Supabase.instance.client,
+  # which is this package's SupabaseClient.
+  supabase: ^2.3.0
+  # The publisher reads its optional settings from the app's pubspec.yaml.
+  yaml: ^3.1.0
+
+dev_dependencies:
+  flutter_lints: ">=5.0.0 <7.0.0"
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.devfrs.supabase_app_distribution
+        pluginClass: SupabaseAppDistributionPlugin
