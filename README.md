@@ -93,7 +93,8 @@ dart run supabase_app_distribution
 
 It reads `version:` from `pubspec.yaml` and raises the build number when it
 is not above the published one. Then it runs `flutter build apk --release`,
-refuses an APK signed with another key than the published one, and uploads
+checks that the APK's versionCode is that build number, refuses an APK
+signed with another key than the published one, and uploads
 the APK, its `release.json` and, last, the `latest.json` the apps read.
 Finally it checks that the public URL serves the APK. Commit the
 `pubspec.yaml` change.
@@ -155,7 +156,9 @@ SupabaseAppDistribution(
 
 `--no-build` publishes the APK already at `apk_path`, and `--apk <path>` the
 file you name. Neither raises the build number, so an APK whose build is not
-above the published one is refused. `--dry-run` runs every check and prints
+above the published one is refused. The APK's own versionCode must also be
+the build being published, so a `build_command` that passes its own
+`--build-number` is refused too. `--dry-run` runs every check and prints
 the manifest, and builds, edits and uploads nothing.
 
 ## Forcing an update
@@ -177,9 +180,9 @@ Studio.
 ## The manifest
 
 ```text
-<bucket>/<folder>/latest.json               <- the pointer apps read
-<bucket>/<folder>/<semver>/release.json     <- history, same content
-<bucket>/<folder>/<semver>/app-release.apk
+<bucket>/<folder>/latest.json                       <- the pointer apps read
+<bucket>/<folder>/<semver>/<build>/release.json     <- history, same content
+<bucket>/<folder>/<semver>/<build>/app-release.apk
 ```
 
 ```json
@@ -187,7 +190,7 @@ Studio.
   "version": "1.4.0+12",
   "semver": "1.4.0",
   "build": 12,
-  "url": "https://<project-ref>.supabase.co/storage/v1/object/public/downloads_app/com.example.app/1.4.0/app-release.apk",
+  "url": "https://<project-ref>.supabase.co/storage/v1/object/public/downloads_app/com.example.app/1.4.0/12/app-release.apk",
   "sizeBytes": 31457280,
   "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
   "publishedAt": "2026-12-07",
@@ -206,7 +209,9 @@ Studio.
 - `signingCertSha256` lets the next publish refuse an APK signed with another
   key.
 
-Only `semver`, `build`, `url` and `sha256` are required. A hand edit in
+Each build has its own folder, so nothing published is ever overwritten,
+not even by a new build of the same semver. Only `semver`, `build`, `url` and
+`sha256` are required. A hand edit in
 Supabase Studio is read leniently: `"12"` is accepted as build 12.
 
 ## Limits

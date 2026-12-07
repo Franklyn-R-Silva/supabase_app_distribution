@@ -57,8 +57,8 @@ The new releases go to:
 
 ```text
 <bucket>/<folder>/latest.json
-<bucket>/<folder>/<semver>/release.json
-<bucket>/<folder>/<semver>/app-release.apk
+<bucket>/<folder>/<semver>/<build>/release.json
+<bucket>/<folder>/<semver>/<build>/app-release.apk
 ```
 
 The one rule: **never overwrite a file the old checker reads with one it
@@ -148,7 +148,9 @@ dart run supabase_app_distribution --apk path/to/bridge.apk --notes "..."
 
 Use the very file from step 2; do not build it again. The version comes from
 `pubspec.yaml`, and the notes from `--notes` or `CHANGELOG.md`, as in any
-publish. This writes the first
+publish. The publisher refuses the APK if its versionCode is not the `+N` of
+`pubspec.yaml`. If the old script set the build number another way (such as
+`--build-number`), set `+N` to the bridge's versionCode first. This writes the first
 `latest.json` in the new place and records the signing key for every later
 publish. Devices on the bridge now find their own build there, so they are
 up to date.
