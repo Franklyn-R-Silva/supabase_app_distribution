@@ -218,7 +218,9 @@ class Publisher {
         );
       }
       // Also before the build: notes are what the update screen shows.
-      final notes = options['--notes'] ?? _changelogNotes(semver);
+      // A blank --notes counts as none: an empty update screen explains nothing.
+      final given = options['--notes']?.trim() ?? '';
+      final notes = given.isNotEmpty ? given : _changelogNotes(semver);
 
       if (minBuild != null && minBuild > buildNumber) {
         throw PublishException(
@@ -572,7 +574,9 @@ class Publisher {
               .lastOrNull
         : null;
     final String migration;
-    if (latest != null && latest.readAsStringSync() == sql) {
+    // Line endings aside: a CRLF checkout must not look like another SQL.
+    String lf(String text) => text.replaceAll('\r\n', '\n');
+    if (latest != null && lf(latest.readAsStringSync()) == lf(sql)) {
       migration = latest.path;
       out.writeln('Already in place: $migration');
     } else {

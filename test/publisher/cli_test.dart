@@ -486,6 +486,8 @@ supabase_app_distribution:
     pubspec();
     expect(await run([]), 1);
     expect(err.toString(), contains('No release notes for 1.0.0'));
+    expect(await run(['--notes', ' \n ']), 1);
+    expect(RegExp('No release notes').allMatches(err.toString()), hasLength(2));
     expect(builds, isEmpty);
   });
 
@@ -525,8 +527,17 @@ supabase_app_distribution:
       );
       expect(fake.buckets, {'releases': true});
 
+      // A CRLF checkout of the same SQL is still the same migration.
+      final written = File(migrations.single.path);
+      written.writeAsStringSync(
+        written.readAsStringSync().replaceAll('\n', '\r\n'),
+      );
       expect(await init([]), 0, reason: '$err');
       expect(out.toString(), contains('Already in place'));
+      expect(
+        Directory('${app.path}/supabase/migrations').listSync(),
+        hasLength(1),
+      );
       expect(out.toString(), contains('Bucket releases exists and is public'));
 
       // Another bucket: the applied migration is never run again, so a new
