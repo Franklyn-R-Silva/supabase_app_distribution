@@ -47,6 +47,10 @@ class SupabaseAppDistributionPlugin :
     private var pendingSettings: MethodChannel.Result? = null
     private var pendingInstall: MethodChannel.Result? = null
     private var statusReceiver: BroadcastReceiver? = null
+
+    // Set on the worker thread, read by the receiver on the main thread.
+    @Volatile
+    private var sessionId = NO_SESSION
     private val main = Handler(Looper.getMainLooper())
 
     // Copying an APK of tens of MB into the session on the UI thread is an ANR.
@@ -150,21 +154,30 @@ class SupabaseAppDistributionPlugin :
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         val id = installer.createSession(params)
-        installer.openSession(id).use { session ->
-            session.openWrite("update.apk", 0, apk.length()).use { out ->
-                apk.inputStream().use { it.copyTo(out) }
-                session.fsync(out)
+        sessionId = id
+        try {
+            installer.openSession(id).use { session ->
+                session.openWrite("update.apk", 0, apk.length()).use { out ->
+                    apk.inputStream().use { it.copyTo(out) }
+                    session.fsync(out)
+                }
+                // MUTABLE: the system fills in the status extras; an immutable
+                // intent makes the commit fail on Android 12+.
+                var flags = PendingIntent.FLAG_UPDATE_CURRENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) flags = flags or PendingIntent.FLAG_MUTABLE
+                val status = PendingIntent.getBroadcast(
+                    context, id, Intent(statusAction).setPackage(context.packageName), flags,
+                )
+                // Before the commit: a silent update kills the process, there is no after.
+                UpdateReceiver.markReopen(context)
+                session.commit(status.intentSender)
             }
-            // MUTABLE: the system fills in the status extras; an immutable
-            // intent makes the commit fail on Android 12+.
-            var flags = PendingIntent.FLAG_UPDATE_CURRENT
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) flags = flags or PendingIntent.FLAG_MUTABLE
-            val status = PendingIntent.getBroadcast(
-                context, id, Intent(statusAction).setPackage(context.packageName), flags,
-            )
-            // Before the commit: a silent update kills the process, there is no after.
-            UpdateReceiver.markReopen(context)
-            session.commit(status.intentSender)
+        } catch (e: Exception) {
+            // Staged bytes would stay in /data/app for days, one copy per retry.
+            runCatching { installer.abandonSession(id) }
+            UpdateReceiver.clearReopen(context)
+            sessionId = NO_SESSION
+            throw e
         }
     }
 
@@ -172,10 +185,15 @@ class SupabaseAppDistributionPlugin :
         if (statusReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
+                // Below Android 13 any app can send to this receiver: only the
+                // status of the session committed here counts.
+                val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, NO_SESSION)
+                if (id == NO_SESSION || id != sessionId) return
                 when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                     // A silent-update condition is missing (always before Android
                     // 12): the system hands back its confirmation screen to show.
                     PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                        if (pendingInstall == null) return
                         val confirm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                         } else {
@@ -186,14 +204,31 @@ class SupabaseAppDistributionPlugin :
                             finishInstall("NO_CONFIRMATION", "The installer asked for a confirmation it did not provide.")
                             return
                         }
+                        // The system installer's screen, never one of this app's
+                        // own (and possibly non-exported) activities.
+                        if (confirm.resolveActivity(context.packageManager)?.packageName == context.packageName) {
+                            finishInstall("NO_CONFIRMATION", "The confirmation pointed back into the app.")
+                            return
+                        }
+                        // The real confirmation carries no URI: never grant one.
+                        confirm.removeFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+                        )
                         confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         (activity?.activity ?: context).startActivity(confirm)
                         // The user decides from here; nothing is left to wait for.
                         finishInstall(null, null)
                     }
                     // Rarely arrives: on success the system kills the process.
-                    PackageInstaller.STATUS_SUCCESS -> finishInstall(null, null)
+                    PackageInstaller.STATUS_SUCCESS -> {
+                        sessionId = NO_SESSION
+                        finishInstall(null, null)
+                    }
                     else -> {
+                        sessionId = NO_SESSION
                         // Failed or cancelled: no replacement is coming, so the
                         // mark must not reopen the app on an install it did not
                         // start. Even with no call waiting (a cancelled dialog).
@@ -243,5 +278,6 @@ class SupabaseAppDistributionPlugin :
 
     private companion object {
         const val REQUEST_INSTALL_SETTINGS = 0x5AD1
+        const val NO_SESSION = -1
     }
 }
