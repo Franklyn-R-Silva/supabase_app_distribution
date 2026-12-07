@@ -1,0 +1,203 @@
+# Publishing a release
+
+From the root of the Flutter app:
+
+```sh
+dart run supabase_app_distribution
+```
+
+That builds the release APK, settles its version, checks its signing key and
+uploads it to Supabase Storage, where installed apps find it. No script and no
+configuration file are required.
+
+## First time
+
+1. Add the package to the app: `flutter pub add supabase_app_distribution`.
+2. Put the settings in `.env` at the app root (or in environment variables,
+   which win over `.env`):
+
+   ```sh
+   SUPABASE_URL=https://<project>.supabase.co
+   # Preferred: a publisher login, which RLS limits to the bucket.
+   SUPABASE_ANON_KEY=...
+   SUPABASE_PUBLISHER_EMAIL=release@example.com
+   SUPABASE_PUBLISHER_PASSWORD=...
+   # Or the service role key, which bypasses RLS on the whole database.
+   # SUPABASE_SERVICE_ROLE_KEY=...
+   ```
+
+   Keep `.env` out of git, and never list it as a Flutter asset: an asset ships
+   inside the APK, and anyone who downloads the app could then publish to your
+   users.
+3. Run `dart run supabase_app_distribution init`. It copies the SQL setup into
+   `supabase/migrations/<timestamp>_app_distribution.sql` and, when
+   `SUPABASE_SERVICE_ROLE_KEY` is set, creates the public bucket.
+4. Apply that migration (`supabase db push`, or paste it into the SQL Editor),
+   then let the publisher upload:
+
+   ```sql
+   insert into public.app_distribution_publishers (email) values ('release@example.com');
+   ```
+
+   Revoking a publisher is one `delete` on the same table.
+5. Try it: `dart run supabase_app_distribution --dry-run`.
+
+## What a publish does
+
+In this order, and each step stops the publish when it fails:
+
+1. Reads `latest.json` of the app's folder through its public URL, the same
+   address the app polls (none yet means this is the first release).
+2. Settles the version (see below) and finds the release notes.
+3. Signs in and checks the publisher rights, so a missing grant fails before
+   the build, not halfway through the upload.
+4. Writes the new build number to `pubspec.yaml` if it changed, and builds:
+   `flutter build apk --release`, or your `build_command`.
+5. Checks the signing key of the APK (see below).
+6. Uploads `<folder>/<semver>/app-release.apk` (in 6 MB resumable chunks above
+   6 MB) and reads it back through its public URL to confirm the size.
+7. Uploads `<folder>/<semver>/release.json`, then `<folder>/latest.json`: the
+   same manifest, the pointer last, so devices never see a release whose APK
+   is not there.
+
+## Options
+
+| Flag | Effect |
+| --- | --- |
+| `--dry-run` | Run every check and print the manifest; build, edit and upload nothing. Needs only `SUPABASE_URL`. |
+| `--no-build` | Publish the APK already built. Refuses instead of raising the build number. |
+| `--apk <path>` | Publish this APK; implies `--no-build`. |
+| `--notes <text>` | Release notes. Default: the version's section of `CHANGELOG.md`. |
+| `--mandatory` | Every older build must update: `minSupportedBuild` becomes this build. |
+| `--min-build <n>` | Builds below `n` must update. |
+| `--bucket <name>` | Storage bucket. Wins over `pubspec.yaml`. |
+| `--allow-new-signing-key` | Publish an APK signed with a different key (see below). |
+| `-h`, `--help` | Usage. |
+
+`dart run supabase_app_distribution init [--bucket <name>]` sets up the bucket
+and the SQL, as described above.
+
+## Options in pubspec.yaml
+
+All optional, under one section:
+
+```yaml
+supabase_app_distribution:
+  bucket: downloads_app            # default: downloads_app
+  folder: com.example.app          # default: the Android applicationId
+  signing_sha256: "AB:CD:EF:…"     # default: the key of the published release
+  build_command: fvm flutter build apk --release --flavor prod
+  apk_path: build/app/outputs/flutter-apk/app-prod-release.apk
+```
+
+- **`folder`**: where the app's releases live in the bucket. The default is
+  the `applicationId` of `android/app/build.gradle(.kts)`, which is also what
+  the app uses to find its releases, so both agree with no configuration. When
+  flavors change the id (`applicationIdSuffix`, or one `applicationId` per
+  flavor) the publisher cannot know which one you publish and asks you to set
+  it: use the `applicationId` the published APK has.
+- **`build_command`**: replaces `flutter build apk --release`, run through the
+  shell. Use it for flavors, `--obfuscate`, `--dart-define-from-file`, `fvm`,
+  a Makefile, or whatever builds your release.
+- **`apk_path`**: where that build leaves the APK. Flavors write
+  `app-<flavor>-release.apk`; if the APK is missing after the build, the error
+  lists the APKs it found next to the expected path.
+- **`signing_sha256`**: pins the signing certificate (SHA-256, with or without
+  colons). Not a secret: every APK carries it.
+
+## Versions
+
+The app compares `build` (the `+N` of `version:`, Android's `versionCode`),
+never the semver: as text, `1.9.0` comes after `1.10.0`.
+
+- If the local build number is not above the published one, the publisher sets
+  it to the published build + 1 in `pubspec.yaml` (only that line changes) and
+  says so. Commit the change.
+- The semver is yours to edit. Publishing the same semver again replaces that
+  version's folder with the new build.
+- With `--no-build` or `--apk` the APK already carries its version, so a stale
+  build number is refused instead: Android would not install it over the
+  current one, and the app would not offer it.
+
+## Signing key
+
+Android refuses to update an app with an APK signed by another key
+(`INSTALL_FAILED_UPDATE_INCOMPATIBLE`), and there is no remote fix: every user
+has to uninstall and reinstall. The usual cause is a release build that falls
+back to the debug key because the release keystore was missing.
+
+So the publisher reads the APK's certificate with `apksigner` (from the Android
+SDK build-tools, found through `ANDROID_HOME`, `ANDROID_SDK_ROOT` or
+`android/local.properties`) and compares it with the pin: `signing_sha256` in
+`pubspec.yaml` if set, otherwise `signingCertSha256` of the published release.
+The first release records its key. A different key is refused unless you pass
+`--allow-new-signing-key`, which you should only do when every device is being
+moved to a new key on purpose.
+
+If `apksigner` cannot run (no SDK, no Java) and a key is pinned, the publish
+stops: an unchecked key could break every installed app. Before any key is
+pinned it only warns, and the next publish that can run `apksigner` records it.
+
+## Release notes
+
+`--notes "..."`, or the items of the version's section in `CHANGELOG.md`
+(`## 1.2.0` or `## [1.2.0]`, one `- item` or `* item` per line; wrapped lines
+are joined and release-please commit links are dropped). Without either the
+publish stops: the notes are what the update screen shows, and a release
+without them tells no one why to install it.
+
+## Forced updates
+
+`--mandatory` sets `minSupportedBuild` to the build being published;
+`--min-build <n>` sets it to `n`. Apps below it must update before they can be
+used. The published value is never lowered by a later publish, so a forced
+update survives the optional releases that follow it. To lower it on purpose,
+edit `latest.json` in Supabase Studio.
+
+## In CI
+
+The settings come from environment variables, so a job needs no `.env`:
+
+```yaml
+- uses: subosito/flutter-action@v2
+  with:
+    channel: stable
+- run: flutter pub get
+- run: dart run supabase_app_distribution --notes "${{ github.event.release.body }}"
+  env:
+    SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+    SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+    SUPABASE_PUBLISHER_EMAIL: ${{ secrets.SUPABASE_PUBLISHER_EMAIL }}
+    SUPABASE_PUBLISHER_PASSWORD: ${{ secrets.SUPABASE_PUBLISHER_PASSWORD }}
+```
+
+The job must sign with your release keystore (restore it from a secret in the
+way your Gradle config expects), or the signing check refuses the APK. GitHub's
+Ubuntu runners have the Android SDK, so `apksigner` is found. A raised build
+number is written to the job's checkout only; the next run starts from the
+published build anyway.
+
+## Rolling back
+
+Android refuses to install a lower `versionCode` over a higher one. Pointing
+`latest.json` back at an older release therefore only stops devices that have
+not updated yet; the ones that did keep the newer build. To undo a bad release
+for everyone, publish the fix (or the old code) as a new, higher build.
+
+## When something fails
+
+- **HTTP 413**: the file hit a size limit: the bucket's file size limit, the
+  storage API's `FILE_SIZE_LIMIT`, or `client_max_body_size` of a proxy in
+  front of it. The error shows who answered (HTML is the proxy, JSON is the
+  storage API). APKs above 6 MB are uploaded in chunks, so only the bucket's
+  limit applies to their total size.
+- **HTTP 401/403**: the publisher is not in `app_distribution_publishers`, the
+  migration is not applied, or the service role key belongs to another project.
+- **TLS errors** on a self-hosted instance: install its CA in the system. The
+  publisher never turns verification off, since the credentials travel on that
+  connection.
+- **"not a valid manifest"**: `latest.json` was edited by hand into something
+  the apps cannot read either. Fix or delete it in Supabase Studio.
+
+Secrets are never printed: errors name the `.env` keys they found, not their
+values.
