@@ -33,7 +33,8 @@ void main() {
     });
     expect(m.build, 7);
     expect(m.sha256, 'abc');
-    expect(m.mandatory, isFalse);
+    expect(m.minSupportedBuild, isNull);
+    expect(m.isRequiredFor(1), isFalse);
     expect(m.publishedAt, isNull);
   });
 
@@ -61,15 +62,17 @@ void main() {
     expect(() => ReleaseManifest.decode('[]'), throwsFormatException);
   });
 
-  test('isRequiredFor honours mandatory and minSupportedBuild', () {
+  test('isRequiredFor follows minSupportedBuild', () {
     expect(manifest.isRequiredFor(9), isTrue); // below minSupportedBuild
     expect(manifest.isRequiredFor(10), isFalse); // optional update
     expect(manifest.isRequiredFor(12), isFalse); // already on it
+    // A mandatory release: the floor is the release itself.
     final mandatory = ReleaseManifest.fromJson({
       ...manifest.toJson(),
-      'mandatory': true,
+      'minSupportedBuild': 12,
     });
     expect(mandatory.isRequiredFor(11), isTrue);
+    expect(mandatory.isRequiredFor(12), isFalse);
   });
 
   test('StorageLayout paths', () {
