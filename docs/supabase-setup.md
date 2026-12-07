@@ -10,7 +10,7 @@ It sets up:
 
 - the public bucket `downloads_app`, where releases live and apps download
   them from by URL;
-- the table `app_distribution_publishers`: the e-mails of the users who may
+- the table `app_distribution_publishers`: the user accounts that may
   publish. Apps can neither read nor change it;
 - policies on `storage.objects` that let those users, and only them, list,
   upload, overwrite and delete objects in that bucket.
@@ -51,25 +51,26 @@ The old bucket is left as it was, readable by URL and writable by no one but
 
 ## Add a publisher
 
-The publisher signs in as an ordinary user of the project, so the person needs
-an account first (Authentication > Users). Then:
+The publisher signs in as an ordinary user of the project, so the person signs
+up first (or you create the user in Authentication > Users). Then add the
+account:
 
 ```sql
-insert into public.app_distribution_publishers (email) values ('someone@example.com');
+insert into public.app_distribution_publishers (user_id)
+select id from auth.users where email = 'someone@example.com';
 ```
 
-E-mails are stored in lower case, as Supabase Auth stores them; the table
-refuses anything else, so you write the e-mail the same way when you remove
-it. The check runs on every write, against the e-mail in the user's JWT.
-
-Add an e-mail only once that account exists and belongs to the person, or keep
-e-mail confirmation on in Authentication settings. With confirmation off,
-whoever signs up first with a listed address can publish.
+`INSERT 0 0` means there is no account with that e-mail yet: nothing is
+added. The list holds accounts, not addresses, so an address nobody has signed
+up with cannot be claimed by whoever registers it first, and a user who later
+changes their e-mail to a publisher's old one gains nothing. Deleting the user
+removes them from the list.
 
 ## Revoke a publisher
 
 ```sql
-delete from public.app_distribution_publishers where email = 'someone@example.com';
+delete from public.app_distribution_publishers
+ where user_id = (select id from auth.users where email = 'someone@example.com');
 ```
 
 It takes effect on the next upload: the policies read the table, not a claim
@@ -79,7 +80,9 @@ password may have leaked, change it as well.
 To see who can publish:
 
 ```sql
-select email, created_at from public.app_distribution_publishers order by created_at;
+select u.email, p.created_at
+  from public.app_distribution_publishers p join auth.users u on u.id = p.user_id
+ order by p.created_at;
 ```
 
 ## Other policies on storage.objects

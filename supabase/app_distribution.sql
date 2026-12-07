@@ -6,14 +6,18 @@
 -- It creates the public bucket the publisher uploads releases to and the apps
 -- download them from, and decides who may write to it. Read is public: an app
 -- fetches latest.json and the APK by URL, signed in or not. Write is for an
--- explicit list of publishers, by e-mail:
+-- explicit list of publishers: user accounts, not e-mail addresses, so an
+-- address nobody has signed up with yet cannot be claimed by whoever signs up
+-- first. The person signs up, then:
 --
---   insert into public.app_distribution_publishers (email) values ('you@example.com');
+--   insert into public.app_distribution_publishers (user_id)
+--   select id from auth.users where email = 'you@example.com';
 --
 -- The publisher signs in as that user, so its uploads carry the user's own
 -- token and go through the policies below. Revoking is one delete:
 --
---   delete from public.app_distribution_publishers where email = 'you@example.com';
+--   delete from public.app_distribution_publishers
+--    where user_id = (select id from auth.users where email = 'you@example.com');
 --
 -- Why not the service_role key: it bypasses RLS on the whole database, so a
 -- copy leaked from someone's .env reads and writes every table and bucket, not
@@ -58,17 +62,15 @@ on conflict (id) do update set public = true;
 -- Who may publish
 -- =============================================================================
 
--- E-mails are stored in lower case, as Supabase Auth stores them: a check, not
--- a silent lower(), so the delete that revokes someone is written the way the
--- row is stored.
+-- Keyed by the account: changing an e-mail address neither gives nor takes
+-- the right to publish, and deleting the user removes them from the list.
 create table if not exists public.app_distribution_publishers (
-  email      text primary key
-             constraint app_distribution_publishers_email_lower check (email = lower(btrim(email))),
+  user_id    uuid primary key references auth.users (id) on delete cascade,
   created_at timestamptz not null default now()
 );
 
 comment on table public.app_distribution_publishers is
-  'Users (by e-mail) who may write to the app distribution bucket. An explicit list: publishing an APK is a release task, not something a role should grant.';
+  'Users who may write to the app distribution bucket. An explicit list: publishing an APK is a release task, not something a role should grant.';
 
 -- RLS on and no policy: apps can neither read nor change the list. The
 -- function below reads it as its owner.
@@ -82,9 +84,7 @@ grant select, insert, update, delete on table public.app_distribution_publishers
 
 -- Whether the signed-in user is a publisher. security definer so the policies
 -- can read the list, which the caller cannot; an empty search_path so nothing
--- the caller creates can stand in for the names it uses. The e-mail comes from
--- the JWT, which Supabase Auth signs: an anonymous user has none, and matches
--- no one.
+-- the caller creates can stand in for the names it uses.
 create or replace function public.app_distribution_is_publisher()
 returns boolean
 language sql
@@ -92,11 +92,7 @@ stable
 security definer
 set search_path = ''
 as $$
-  select exists (
-    select 1
-      from public.app_distribution_publishers p
-     where p.email = lower(auth.jwt() ->> 'email')
-  )
+  select exists (select 1 from public.app_distribution_publishers p where p.user_id = auth.uid())
 $$;
 
 -- =============================================================================
