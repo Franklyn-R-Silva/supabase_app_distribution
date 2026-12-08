@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The publisher gives up on a request that gets no answer for 2 minutes instead of hanging until CI kills the job, retrying reads; a 200 answer that is not Supabase's JSON (an HTML page from a proxy) stops it with a readable error instead of a crash; and with `SUPABASE_SERVICE_ROLE_KEY` a wrong or rotated key fails before the build (#78).
+- The publisher gives up on a request that gets no answer within 2 minutes (plus time for the body it sends, enough for about 128 kbit/s) instead of hanging until CI kills the job, retrying reads; a 200 answer that is not Supabase's JSON (an HTML page from a proxy) stops it with a readable error instead of a crash; and a `SUPABASE_SERVICE_ROLE_KEY` that cannot see the bucket, such as the publishable key, fails before the build instead of at the upload (#78).
 - The publisher reads `latest.json` past the CDN (`cacheNonce`), so a publish right after a `--mandatory` one keeps its `minSupportedBuild` and signing key; without `latest.json` it takes them from the newest `release.json` (#78).
 - Before moving `latest.json` the publisher lists the build folders again and stops if another publish took a build as high, which the 409 does not catch under another semver (`1.4.1+8` and `1.5.0+8`) and which would otherwise move the pointer back (#78).
 - The "file already exists" error covers only the uploads of a build, also when the resumable upload answers "400 Asset Already Exists", and says to drop `--no-build`/`--apk` when running again (#78).

@@ -31,10 +31,11 @@ class Storage {
   /// Where progress goes.
   final StringSink out;
 
-  /// How long one request may go without an answer: sending it (one 6 MB
-  /// chunk at most, which needs about 400 kbit/s) up to its response headers,
-  /// then each part of the response body. A stalled connection fails after
-  /// it instead of holding the job until CI kills it.
+  /// How long one request may go without an answer: sending it up to its
+  /// response headers (plus 1 ms per 16 bytes of body, so a 6 MB chunk still
+  /// goes through at about 128 kbit/s), then each part of the response body.
+  /// A stalled connection fails after it instead of holding the job until CI
+  /// kills it. Retries of reads wait 1/60 of it, then 2/60.
   final Duration timeout;
 
   final _client = HttpClient()..connectionTimeout = const Duration(seconds: 30);
@@ -103,7 +104,9 @@ class Storage {
           utf8.encode('{}'),
         );
         final body = await _read(response);
-        if (response.statusCode == 200) return body.trim() == 'true';
+        if (response.statusCode == 200) {
+          return _decode(body, (json) => json as bool);
+        }
         if (response.statusCode == 404) return null;
         throw PublishException(
           'Could not check the publisher rights (HTTP '
@@ -354,23 +357,23 @@ class Storage {
             explainHttpError(response.statusCode, body, 0, bucket),
           );
         }
-        // Eager: a page of anything but objects fails here, not below.
-        return _decode(
-          body,
-          (json) =>
-              (json as List<Object?>).cast<Map<String, Object?>>().toList(),
-        );
+        return _decode(body, (json) {
+          final rows = <({String name, int? size})>[];
+          for (final entry
+              in (json as List<Object?>).cast<Map<String, Object?>>()) {
+            // Storage lists a folder as an entry without id.
+            final metadata = entry['metadata'] as Map<String, Object?>?;
+            rows.add((
+              name: entry['name']! as String,
+              size: entry['id'] == null
+                  ? null
+                  : (metadata?['size'] as num?)?.toInt() ?? 0,
+            ));
+          }
+          return rows;
+        });
       });
-      for (final entry in page) {
-        // Storage lists a folder as an entry without id.
-        final metadata = entry['metadata'] as Map<String, Object?>?;
-        entries.add((
-          name: entry['name']! as String,
-          size: entry['id'] == null
-              ? null
-              : (metadata?['size'] as num?)?.toInt() ?? 0,
-        ));
-      }
+      entries.addAll(page);
       if (page.length < limit) return entries;
     }
   }
@@ -468,11 +471,13 @@ class Storage {
     }
 
     // Per request, not per upload: a TUS upload of 100 MB is many requests.
+    // The body's share keeps a slow link that does move from timing out.
+    final limit = timeout + Duration(milliseconds: (length ?? 0) ~/ 16);
     return send().timeout(
-      timeout,
+      limit,
       onTimeout: () {
         request.abort();
-        throw TimeoutException(null, timeout);
+        throw TimeoutException(null, limit);
       },
     );
   }
@@ -521,7 +526,8 @@ class Storage {
             e is TimeoutException;
         if (transport && retry && i < attempts) {
           out.writeln('  $what failed ($e); attempt ${i + 1} of $attempts');
-          await Future<void>.delayed(Duration(seconds: 2 * i));
+          // 2 s, then 4 s with the default timeout.
+          await Future<void>.delayed(timeout ~/ 60 * i);
           continue;
         }
         throw PublishException(switch (e) {
@@ -532,10 +538,10 @@ class Storage {
                 'with its own CA needs that CA installed in the system.',
           SocketException() ||
           HttpException() => 'Could not connect to $url while $what:\n$e',
-          TimeoutException() =>
-            '$url stopped answering while $what (nothing for '
-                '${timeout.inSeconds} s). Run again; if it keeps\nhappening, '
-                'check the network and any proxy in between.',
+          TimeoutException(:final duration) =>
+            'No answer from $url within ${duration?.inSeconds} s while '
+                '$what.\nRun again; if it keeps happening, check the network '
+                'and any proxy in between.',
           _ => '$what failed: $e',
         });
       }

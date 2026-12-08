@@ -917,31 +917,31 @@ supabase_app_distribution:
     expect(builds, isEmpty);
   });
 
-  test('a wrong secret key fails before the build', () async {
+  test('a secret key that cannot see the bucket fails before the '
+      'build', () async {
     pubspec();
     final env = {
       'SUPABASE_URL': fake.url,
-      'SUPABASE_SERVICE_ROLE_KEY': 'rotated-key',
+      'SUPABASE_SERVICE_ROLE_KEY': 'service-key',
     };
+    // As for a publishable key: RLS hides the bucket, and the listing is [].
     expect(await run(['--notes', 'x'], env: env), 1);
     expect(
       err.toString(),
-      allOf(
-        contains('Storage refused the request'),
-        contains('SUPABASE_SERVICE_ROLE_KEY'),
-      ),
+      contains('the publishable/anon key, not the secret key'),
     );
     expect(builds, isEmpty);
 
-    env['SUPABASE_SERVICE_ROLE_KEY'] = 'service-key';
+    fake.buckets['downloads_app'] = true;
     expect(await run(['--notes', 'x'], env: env), 0, reason: '$err');
   });
 
-  test('a 200 HTML answer to the sign-in or the listing stops with a '
-      'readable error', () async {
+  test('a 200 HTML answer to the sign-in, the publisher check or the '
+      'listing stops with a readable error', () async {
     pubspec();
     for (final path in [
       '/auth/v1/token',
+      '/rest/v1/rpc/app_distribution_is_publisher',
       '/storage/v1/object/list/downloads_app',
     ]) {
       fake.proxied = path;

@@ -647,8 +647,16 @@ class Publisher {
   ) async {
     if (auth == AuthMode.serviceRole) {
       storage.useServiceRole(settings['SUPABASE_SERVICE_ROLE_KEY']!);
-      // One request, so a wrong or rotated key fails before the build.
-      await storage.bucketIsPublic();
+      // A publishable key here passes the gateway, and RLS then hides the
+      // bucket: the listing answers [] and only the upload, after the build,
+      // fails. A missing bucket already failed reading latest.json.
+      if (await storage.bucketIsPublic() == null) {
+        throw PublishException(
+          'SUPABASE_SERVICE_ROLE_KEY cannot see bucket "${storage.bucket}": '
+          'it does not exist, or the key is\nthe publishable/anon key, not '
+          'the secret key (sb_secret_…).',
+        );
+      }
       return;
     }
     final email = settings['SUPABASE_PUBLISHER_EMAIL']!;

@@ -60,10 +60,12 @@ In this order, and each step stops the publish when it fails:
 
 1. Reads `latest.json` of the app's folder through its public URL, the same
    address the app polls, with a `cacheNonce` query that gets past the CDN's
-   copy of up to 60 s (none yet means this is the first release).
-2. Signs in and checks the publisher rights (with the secret key, reads the
-   bucket once), so a missing grant or a wrong key fails before the build,
-   not halfway through the upload.
+   copy of up to 60 s (none yet means this is the first release). The query
+   is documented for the Smart CDN; on the Free plan's CDN the query string
+   is part of the cache key in practice, but this isn't documented.
+2. Signs in and checks the publisher rights (with the secret key, that it
+   sees the bucket: a publishable key there would not), so a missing grant
+   or a wrong key fails before the build, not halfway through the upload.
 3. Lists the app's build folders, settles the version (see below) and finds
    the release notes.
 4. Writes the new build number to `pubspec.yaml` if it changed, and builds:
@@ -463,8 +465,10 @@ build's folder is never overwritten; `prune` deletes it once it is old enough.
 - **Run again** works by building again with a higher number. With
   `--no-build` or `--apk` the APK already carries the old one and is refused,
   so drop them, or set the next `+N` in `pubspec.yaml` and rebuild.
-- **"stopped answering"**: no answer for 2 minutes to one request, such as
-  a stalled connection; reads are tried three times first. Run again.
+- **"No answer from … within N s"**: one request got no answer in time,
+  such as over a stalled connection. The limit is 2 minutes, plus 1 ms per
+  16 bytes the request sends, so a 6 MB chunk still goes through at about
+  128 kbit/s. Reads are tried three times first. Run again.
 
 Secrets are never printed: errors name the `.env` keys they found, not their
 values.

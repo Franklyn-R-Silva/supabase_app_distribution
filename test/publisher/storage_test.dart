@@ -236,7 +236,7 @@ void main() {
     var requests = 0;
     server.listen((r) {
       // The first never answers; the second sends its headers and part of
-      // the body, then nothing.
+      // the body, then nothing; the rest never answer.
       if (++requests == 2) {
         r.response
           ..write('[')
@@ -257,11 +257,45 @@ void main() {
           isA<PublishException>().having(
             (e) => e.message,
             'message',
-            contains('stopped answering while uploading app/release.json'),
+            allOf(
+              contains('No answer from'),
+              contains('while uploading app/release.json'),
+            ),
           ),
         ),
       );
     }
     expect(requests, 2);
+    // A read is tried three times.
+    await expectLater(
+      storage.readPublic('app/latest.json'),
+      throwsA(isA<PublishException>()),
+    );
+    expect(requests, 5);
+  });
+
+  test('a slow answer gets more time the larger the body sent', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((r) async {
+      await r.drain<void>();
+      // Past the timeout, within the 500 ms share of an 8000-byte body.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      r.response
+        ..write('{}')
+        ..close();
+    });
+    final storage = Storage(
+      'http://127.0.0.1:${server.port}',
+      'b',
+      StringBuffer(),
+      timeout: const Duration(milliseconds: 100),
+    );
+    addTearDown(storage.close);
+    await storage.uploadText('app/a.json', 'x' * 8000, 'application/json');
+    await expectLater(
+      storage.uploadText('app/b.json', 'x', 'application/json'),
+      throwsA(isA<PublishException>()),
+    );
   });
 }
