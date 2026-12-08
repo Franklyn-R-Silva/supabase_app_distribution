@@ -144,6 +144,13 @@ class SupabaseAppDistributionPlugin :
 
     private fun commit(apk: File) {
         val installer = context.packageManager.packageInstaller
+        // The statuses of the sessions dropped below must not answer this call.
+        sessionId = NO_SESSION
+        // Each session holds a full copy of the APK for days: drop those of
+        // earlier tries (a confirmation left open, a process killed mid-copy).
+        installer.mySessions
+            .filter { it.appPackageName == context.packageName }
+            .forEach { runCatching { installer.abandonSession(it.sessionId) } }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(context.packageName)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -170,7 +177,7 @@ class SupabaseAppDistributionPlugin :
                     flags,
                 )
                 // Before the commit: a silent update kills the process, there is no after.
-                UpdateReceiver.markReopen(context)
+                UpdateReceiver.markReopen(context, id)
                 session.commit(status.intentSender)
             }
         } catch (e: Exception) {
