@@ -24,7 +24,9 @@ Future<void> main() async {
       builder: (context, child) => UpdateGate(
         distribution: updates,
         bannerBuilder: customUi ? (context, u) => MyUpdateUi(u) : null,
-        requiredBuilder: customUi ? (context, u) => MyUpdateUi(u) : null,
+        requiredBuilder: customUi
+            ? (context, u) => MyUpdateUi(u, required: true)
+            : null,
         child: child!,
       ),
       home: const Scaffold(body: Center(child: Text('Version 1.0.0+1'))),
@@ -38,16 +40,18 @@ const customUi = bool.fromEnvironment('CUSTOM_UI');
 /// The banner and the blocking screen, drawn by the app.
 class MyUpdateUi extends StatelessWidget {
   /// Draws [update].
-  const MyUpdateUi(this.update, {super.key});
+  const MyUpdateUi(this.update, {this.required = false, super.key});
 
   /// What the gate is doing.
   final UpdateState update;
+
+  /// Whether this is the screen of a required update, in place of the app.
+  final bool required;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final u = update;
-    final required = u.later == null;
     final status = switch (u.step) {
       UpdateStep.idle => 'Version ${u.release.semver} is out.',
       UpdateStep.downloading =>
@@ -59,46 +63,52 @@ class MyUpdateUi extends StatelessWidget {
       },
     };
     final button = TextButton.styleFrom(foregroundColor: colors.inversePrimary);
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (required)
+          Semantics(header: true, child: const Text('Update required')),
+        // The gate announces nothing for a custom UI: a live region
+        // makes screen readers read each new status.
+        Semantics(liveRegion: true, child: Text(status)),
+        if (u.step == UpdateStep.idle || u.step == UpdateStep.failed)
+          Wrap(
+            alignment: WrapAlignment.end,
+            children: [
+              if (u.later != null)
+                TextButton(
+                  style: button,
+                  onPressed: u.later,
+                  child: const Text('Later'),
+                ),
+              TextButton(
+                style: button,
+                onPressed: u.update,
+                child: Text(
+                  u.step == UpdateStep.failed ? 'Try again' : 'Update',
+                ),
+              ),
+            ],
+          ),
+      ],
+    );
     // No Material above the gate's builders: bring one for text and buttons.
     return Material(
       color: colors.inverseSurface,
       textStyle: TextStyle(color: colors.onInverseSurface),
       child: SafeArea(
         top: required,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: required ? MainAxisSize.max : MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (required)
-                Semantics(header: true, child: const Text('Update required')),
-              // The gate announces nothing for a custom UI: a live region
-              // makes screen readers read each new status.
-              Semantics(liveRegion: true, child: Text(status)),
-              if (u.step == UpdateStep.idle || u.step == UpdateStep.failed)
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  children: [
-                    if (u.later != null)
-                      TextButton(
-                        style: button,
-                        onPressed: u.later,
-                        child: const Text('Later'),
-                      ),
-                    TextButton(
-                      style: button,
-                      onPressed: u.update,
-                      child: Text(
-                        u.step == UpdateStep.failed ? 'Try again' : 'Update',
-                      ),
-                    ),
-                  ],
+        // The screen that blocks the app scrolls, so large text never cuts off
+        // its button.
+        child: required
+            ? Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: content,
                 ),
-            ],
-          ),
-        ),
+              )
+            : Padding(padding: const EdgeInsets.all(16), child: content),
       ),
     );
   }

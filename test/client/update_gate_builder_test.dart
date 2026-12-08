@@ -93,6 +93,7 @@ void main() {
     await tester.pump();
     expect(find.text('banner downloading'), findsOneWidget);
     expect(_shown!.percent, isNull);
+    expect(_shown!.later, isNull);
 
     fake.onProgress!(50, 100);
     await tester.pump();
@@ -103,12 +104,14 @@ void main() {
     await tester.pump();
     expect(find.text('banner installing'), findsOneWidget);
     expect(_shown!.percent, isNull);
+    expect(_shown!.later, isNull);
 
     // Back from the system confirmation: the update is offered again.
     fake.installing.complete();
     await tester.pump();
     await tester.pump();
     expect(find.text('banner idle'), findsOneWidget);
+    expect(_shown!.later, isNotNull);
   });
 
   testWidgets('a custom banner gets the failure and tries again', (
@@ -125,6 +128,7 @@ void main() {
     await tester.pump();
     expect(find.text('banner failed'), findsOneWidget);
     expect(_shown!.error, error);
+    expect(_shown!.later, isNotNull);
 
     fake.downloading = Completer();
     _shown!.update();

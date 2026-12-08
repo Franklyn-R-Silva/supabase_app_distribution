@@ -103,8 +103,10 @@ class UpdateGate extends StatefulWidget {
   /// The gate still decides when it shows: it places it below the app, takes
   /// the app's bottom padding away meanwhile and hides it behind the keyboard.
   /// The system's bottom inset is now the banner's, so wrap its content in
-  /// `SafeArea(top: false)`. It sits above the app's navigator, with no
-  /// `Material` or `Scaffold` around it.
+  /// `SafeArea(top: false)`. To hide it, call [UpdateState.later]; an empty
+  /// widget would still take the app's bottom padding away. It sits above the
+  /// app's navigator, with no `Material`, `Scaffold`, `Navigator` or `Overlay`
+  /// around it: no tooltips, menus, bottom sheets or text fields.
   ///
   /// It owns its semantics: announce progress and failures, for example with
   /// `Semantics(liveRegion: true)`, as the built-in UI does.
@@ -115,7 +117,8 @@ class UpdateGate extends StatefulWidget {
   ///
   /// It replaces the app's navigator, so Back leaves the app instead of
   /// entering it, and [UpdateState.later] is `null`. As with [bannerBuilder],
-  /// no `Material` or `Scaffold` is around it, and it owns its semantics.
+  /// no `Material`, `Scaffold`, `Navigator` or `Overlay` is around it, and it
+  /// owns its semantics.
   final Widget Function(BuildContext context, UpdateState update)?
   requiredBuilder;
 
@@ -167,12 +170,12 @@ final class UpdateState {
   final Object? error;
 
   /// Downloads and installs the release, or tries again after a failure.
+  ///
+  /// Does nothing while downloading or installing.
   final VoidCallback update;
 
   /// Hides the banner until a newer build or the next start; `null` for a
-  /// required update.
-  ///
-  /// The built-in banner offers it only when [step] is idle or failed.
+  /// required update and while downloading or installing.
   final VoidCallback? later;
 }
 
@@ -231,7 +234,7 @@ class _UpdateGateState extends State<UpdateGate> {
 
   Future<void> _update() async {
     final release = _release;
-    if (release == null || _busy) return;
+    if (release == null || _busy || !mounted) return;
     _busy = true;
     setState(() {
       _step = UpdateStep.downloading;
@@ -295,10 +298,16 @@ class _UpdateGateState extends State<UpdateGate> {
     );
   }
 
-  void _later() => setState(() {
-    _dismissedBuild = _release!.build;
-    _step = UpdateStep.idle;
-  });
+  bool get _inProgress =>
+      _step == UpdateStep.downloading || _step == UpdateStep.installing;
+
+  void _later() {
+    if (!mounted || _release == null || _inProgress) return;
+    setState(() {
+      _dismissedBuild = _release!.build;
+      _step = UpdateStep.idle;
+    });
+  }
 
   UpdateState _state(ReleaseManifest release) => UpdateState(
     release: release,
@@ -306,8 +315,9 @@ class _UpdateGateState extends State<UpdateGate> {
     percent: _step == UpdateStep.downloading ? _percent : null,
     error: _step == UpdateStep.failed ? _error : null,
     update: _update,
-    // A required update has no "later": that is what required means.
-    later: _required ? null : _later,
+    // A required update has no "later": that is what required means. Nor does
+    // a running one: install() would still run after the banner is gone.
+    later: _required || _inProgress ? null : _later,
   );
 
   Widget _banner(ReleaseManifest release) {
