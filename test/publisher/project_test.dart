@@ -251,6 +251,10 @@ supabase_app_distribution:
           'apk_path': 'out/app.apk',
         },
       );
+      expect(
+        readPubspecOptions('supabase_app_distribution:\n  prune_keep: 3\n'),
+        {'prune_keep': '3'},
+      );
     });
 
     test('refuses unknown keys and non-text values', () {
@@ -308,6 +312,10 @@ supabase_app_distribution:
       expect(p.flags, {'--dry-run', '--help'});
       expect(p.options, {'--notes': '- a', '--min-build': '4'});
       expect(parseArguments(['init', '--bucket', 'b']).command, 'init');
+      expect(
+        parseArguments(['prune', '--keep', '2', '--yes']).command,
+        'prune',
+      );
     });
 
     test('refuses unknown options, stray arguments and misplaced flags', () {
@@ -317,6 +325,9 @@ supabase_app_distribution:
         ['--apk'],
         ['init', '--dry-run'],
         ['init', 'init'],
+        ['prune', '--notes', 'x'],
+        ['--keep', '2'],
+        ['--yes'],
       ]) {
         expect(
           () => parseArguments(args),

@@ -19,9 +19,10 @@ const _flags = {
   '--no-build',
   '--mandatory',
   '--allow-new-signing-key',
+  '--yes',
   '--help',
 };
-const _options = {'--apk', '--notes', '--min-build', '--bucket'};
+const _options = {'--apk', '--notes', '--min-build', '--bucket', '--keep'};
 
 /// The usage printed by `--help`.
 const String usage = '''
@@ -30,6 +31,10 @@ Builds, versions and publishes the Android release APK to Supabase Storage.
 Usage, from the root of the Flutter app:
   dart run supabase_app_distribution [options]   build and publish
   dart run supabase_app_distribution init        set up the bucket and the SQL
+  dart run supabase_app_distribution prune --keep <n> [--dry-run] [--yes]
+                                                 delete all but the newest n
+                                                 builds and the one latest.json
+                                                 points at
 
 Options:
   --dry-run                Check and print everything; build, edit and upload
@@ -44,6 +49,9 @@ Options:
   --bucket <name>          Storage bucket (default: downloads_app).
   --allow-new-signing-key  Publish an APK signed with another key: every
                            installed app has to be reinstalled by hand.
+  --keep <n>               prune: how many of the newest builds stay (1 or
+                           more).
+  --yes                    prune: delete without asking.
   -h, --help               This help.
 
 Settings (environment variables, or .env in the app root):
@@ -59,6 +67,7 @@ Optional, in pubspec.yaml:
     signing_sha256: <sha-256>   # default: the key of the published release
     build_command: flutter build apk --release
     apk_path: build/app/outputs/flutter-apk/app-release.apk
+    prune_keep: 5               # prune after every publish (default: off)
 
 Docs: https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md
 ''';
@@ -75,7 +84,7 @@ parseArguments(List<String> args) {
     if (arg == '-h') {
       flags.add('--help');
     } else if (!arg.startsWith('--')) {
-      if (command != null || arg != 'init') {
+      if (command != null || (arg != 'init' && arg != 'prune')) {
         throw FormatException('Unexpected argument "$arg".');
       }
       command = arg;
@@ -104,17 +113,36 @@ parseArguments(List<String> args) {
       throw FormatException('init does not take ${extra.join(', ')}.');
     }
   }
+  if (command == 'prune') {
+    final extra = [
+      ...flags.where((f) => !{'--help', '--dry-run', '--yes'}.contains(f)),
+      ...options.keys.where((o) => o != '--bucket' && o != '--keep'),
+    ];
+    if (extra.isNotEmpty) {
+      throw FormatException('prune does not take ${extra.join(', ')}.');
+    }
+  } else if (command == null) {
+    // `--keep 3` without `prune` must not build and publish.
+    final extra = [
+      ...flags,
+      ...options.keys,
+    ].where({'--keep', '--yes'}.contains);
+    if (extra.isNotEmpty) {
+      throw FormatException('${extra.join(', ')} only go with prune.');
+    }
+  }
   return (command: command, flags: flags, options: options);
 }
 
-/// `dart run supabase_app_distribution`: publishes the app at [root], or sets
-/// it up with `init`.
+/// `dart run supabase_app_distribution`: publishes the app at [root], sets it
+/// up with `init`, or deletes old builds with `prune`.
 class Publisher {
   /// A publisher for the app at [root] (default: the current directory).
   ///
   /// The other parameters replace the real environment, output, build
   /// ([runCommand]), apksigner ([signingCert]), aapt2 ([apkBadging]) and
-  /// package location ([packageRoot]) in tests.
+  /// package location ([packageRoot]) in tests, and [readLine] the
+  /// terminal input that answers prune's question.
   Publisher({
     String? root,
     Map<String, String>? environment,
@@ -124,6 +152,7 @@ class Publisher {
     Future<String> Function(File apk)? signingCert,
     Future<({String package, int versionCode})> Function(File apk)? apkBadging,
     String? packageRoot,
+    String? Function()? readLine,
   }) : root = root ?? Directory.current.path,
        environment = environment ?? Platform.environment,
        out = out ?? stdout,
@@ -131,7 +160,10 @@ class Publisher {
        _run = runCommand ?? runCommandLine,
        _signingCert = signingCert,
        _apkBadging = apkBadging,
-       _packageRoot = packageRoot;
+       _packageRoot = packageRoot,
+       // No terminal (CI, a pipe): no answer rather than waiting or EOF.
+       _readLine =
+           readLine ?? (() => stdin.hasTerminal ? stdin.readLineSync() : null);
 
   /// The root of the Flutter app.
   final String root;
@@ -150,6 +182,7 @@ class Publisher {
   final Future<({String package, int versionCode})> Function(File apk)?
   _apkBadging;
   final String? _packageRoot;
+  final String? Function() _readLine;
 
   /// Runs the command line; returns the exit code.
   Future<int> run(List<String> args) async {
@@ -168,6 +201,8 @@ class Publisher {
     try {
       if (parsed.command == 'init') {
         await _init(parsed.options);
+      } else if (parsed.command == 'prune') {
+        await _pruneCommand(parsed.flags, parsed.options);
       } else {
         await _publish(parsed.flags, parsed.options);
       }
@@ -190,6 +225,14 @@ class Publisher {
     final auth = dryRun ? null : chooseAuth(app.settings, app.dotEnvKeys);
     final local = readPubspecVersion(app.pubspec);
     final minBuild = _positiveInt(options['--min-build'], '--min-build');
+    final pruneKeep = _positiveInt(app.config['prune_keep'], 'prune_keep');
+    if (pruneKeep == 1) {
+      throw const PublishException(
+        'prune_keep must be 2 or more: devices may read the previous '
+        'latest.json from the CDN for up to 60 s after a publish, and its '
+        'build must still be there.',
+      );
+    }
 
     final storage = Storage(url, app.bucket, out);
     try {
@@ -332,6 +375,11 @@ class Publisher {
         )
         ..writeln(json.trimRight().split('\n').map((l) => '  $l').join('\n'));
       if (dryRun) {
+        if (pruneKeep != null) {
+          out.writeln(
+            'prune_keep: would then keep the newest $pruneKeep builds.',
+          );
+        }
         out.writeln('--dry-run: nothing was built, edited or uploaded.');
         return;
       }
@@ -359,6 +407,25 @@ class Publisher {
           '  ${storage.publicUrl(StorageLayout.latest(folder))}   '
           '<- what the app polls',
         );
+      if (pruneKeep != null) {
+        // The release is out whatever happens here: a failed prune only warns.
+        try {
+          await _prune(
+            storage,
+            folder,
+            pruneKeep,
+            dryRun: false,
+            ask: false,
+            published: json,
+          );
+          // Anything: an exit code now would make CI publish build + 1.
+        } catch (e) {
+          out.writeln(
+            'warning: prune_keep failed: $e\nRetry with `dart run '
+            'supabase_app_distribution prune --keep $pruneKeep`.',
+          );
+        }
+      }
     } finally {
       storage.close();
     }
@@ -543,6 +610,155 @@ class Publisher {
       'The notes appear on the update screen: a release without them tells '
       'no one why to install it.',
     );
+  }
+
+  Future<void> _pruneCommand(
+    Set<String> flags,
+    Map<String, String> options,
+  ) async {
+    // 0 is refused too: the release devices are sent to always stays.
+    final keep = _positiveInt(options['--keep'], '--keep');
+    if (keep == null) {
+      throw const PublishException(
+        'prune needs --keep <n>: how many of the newest builds stay.',
+      );
+    }
+    final app = _loadApp(options);
+    final folder = app.config['folder'] ?? _applicationId();
+    _checkName(folder, 'folder', allowSlash: true);
+    final url = _url(app.settings, app.dotEnvKeys);
+    // A dry run too: only publishers may list the bucket.
+    final auth = chooseAuth(app.settings, app.dotEnvKeys);
+    final storage = Storage(url, app.bucket, out);
+    try {
+      await _signIn(storage, auth, app.settings);
+      await _prune(
+        storage,
+        folder,
+        keep,
+        dryRun: flags.contains('--dry-run'),
+        ask: !flags.contains('--yes'),
+      );
+    } finally {
+      storage.close();
+    }
+  }
+
+  /// Deletes every `<semver>/<build>/` folder of [folder] but the newest
+  /// [keep] and the ones a pointer names, each folder's files in one request.
+  Future<void> _prune(
+    Storage storage,
+    String folder,
+    int keep, {
+    required bool dryRun,
+    required bool ask,
+    String? published,
+  }) async {
+    // Where devices may be sent next; a later pointer is one more path here.
+    final pointers = [StorageLayout.latest(folder)];
+    final pinned = <String, String>{};
+    for (final pointer in pointers) {
+      // After a publish, its own manifest: the CDN may still serve the old one.
+      final text = pointer == StorageLayout.latest(folder) && published != null
+          ? published
+          : await storage.readPublic(pointer);
+      // Unreadable is not "nothing to keep": a private bucket also reads as
+      // missing, and the build devices are sent to would go.
+      if (text == null) {
+        throw PublishException(
+          '${storage.publicUrl(pointer)} not found: nothing is deleted '
+          'without the pointer.',
+        );
+      }
+      final ReleaseManifest manifest;
+      try {
+        manifest = ReleaseManifest.decode(text);
+      } on FormatException catch (e) {
+        throw PublishException(
+          '${storage.publicUrl(pointer)} is not a valid manifest '
+          '(${e.message}), so nothing was deleted.',
+        );
+      }
+      final name = pointer.split('/').last;
+      pinned['${manifest.semver}/${manifest.build}'] = name;
+      // And the folder its URL names, should a hand edit make the two differ.
+      final base = storage.publicUrl('$folder/');
+      final parts = manifest.url.startsWith(base)
+          ? manifest.url.substring(base.length).split('/')
+          : const <String>[];
+      if (parts.length > 2) pinned['${parts[0]}/${parts[1]}'] = name;
+    }
+
+    final semverName = RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$');
+    final buildName = RegExp(r'^\d{1,10}$');
+    final builds = <({String path, int build})>[];
+    for (final semver in await storage.list('$folder/')) {
+      if (semver.size != null || !semverName.hasMatch(semver.name)) continue;
+      for (final build in await storage.list('$folder/${semver.name}/')) {
+        if (build.size != null || !buildName.hasMatch(build.name)) continue;
+        builds.add((
+          path: '${semver.name}/${build.name}',
+          build: int.parse(build.name),
+        ));
+      }
+    }
+    // The build number only grows, so it tells the newest; semvers do not.
+    builds.sort((a, b) => b.build.compareTo(a.build));
+
+    out.writeln(
+      'Builds in ${storage.bucket}/$folder: ${builds.length}. Keeping the '
+      'newest $keep and any a pointer names.',
+    );
+    final doomed = <String, List<String>>{};
+    var freed = 0;
+    for (final (index, b) in builds.indexed) {
+      final pointer = pinned[b.path];
+      if (index < keep || pointer != null) {
+        out.writeln(
+          '  keep    ${b.path}${pointer == null ? '' : '  ($pointer)'}',
+        );
+        continue;
+      }
+      // Every file, whatever its name: one build may hold several APKs.
+      final files = [
+        for (final f in await storage.list('$folder/${b.path}/'))
+          if (f.size != null) f,
+      ];
+      final size = files.fold(0, (sum, f) => sum + f.size!);
+      freed += size;
+      doomed[b.path] = [for (final f in files) '$folder/${b.path}/${f.name}'];
+      out.writeln(
+        '  delete  ${b.path}  (${files.length} files, ${_mb(size)} MB)',
+      );
+    }
+    if (doomed.isEmpty) {
+      out.writeln('Nothing to delete.');
+      return;
+    }
+    out.writeln('Deleting ${doomed.length} build(s) frees ${_mb(freed)} MB.');
+    if (dryRun) {
+      out.writeln('--dry-run: nothing was deleted.');
+      return;
+    }
+    if (ask) {
+      out.write('Delete them? (--yes skips this question) [y/N] ');
+      final answer = _readLine()?.trim().toLowerCase();
+      if (answer == null) {
+        throw const PublishException(
+          'No terminal to confirm the deletion: pass --yes.',
+        );
+      }
+      if (answer != 'y' && answer != 'yes') {
+        out.writeln('Nothing was deleted.');
+        return;
+      }
+    }
+    for (final MapEntry(key: path, value: files) in doomed.entries) {
+      // One request per build: its APKs and release.json go together.
+      if (files.isNotEmpty) await storage.delete(files);
+      out.writeln('  deleted $path');
+    }
+    out.writeln('Freed ${_mb(freed)} MB.');
   }
 
   Future<void> _init(Map<String, String> options) async {

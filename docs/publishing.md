@@ -104,6 +104,7 @@ supabase_app_distribution:
   signing_sha256: "AB:CD:EF:…"     # default: the key of the published release
   build_command: fvm flutter build apk --release --flavor prod
   apk_path: build/app/outputs/flutter-apk/app-prod-release.apk
+  prune_keep: 3                    # default: off
 ```
 
 - **`folder`**: where the app's releases live in the bucket. The default is
@@ -120,6 +121,8 @@ supabase_app_distribution:
   lists the APKs it found next to the expected path.
 - **`signing_sha256`**: pins the signing certificate (SHA-256, with or without
   colons). Not a secret: every APK carries it.
+- **`prune_keep`**: prunes old builds after every publish (see
+  [Freeing space](#freeing-space)).
 
 ## Versions
 
@@ -202,6 +205,39 @@ way your Gradle config expects), or the signing check refuses the APK. GitHub's
 Ubuntu runners have the Android SDK, so `apksigner` is found. A raised build
 number is written to the job's checkout only; the next run starts from the
 published build anyway.
+
+## Freeing space
+
+Every publish adds a folder of its own, and nothing deletes the old ones. At
+30–60 MB an APK, the Supabase Free plan's 1 GB of file storage holds about
+twenty releases; after that, uploads fail. `prune` deletes the old builds:
+
+```sh
+dart run supabase_app_distribution prune --keep 3 --dry-run  # what would go, and the space freed
+dart run supabase_app_distribution prune --keep 3            # asks, then deletes
+dart run supabase_app_distribution prune --keep 3 --yes      # no question, for scripts and CI
+```
+
+- It keeps the newest `n` builds by build number, and always the build
+  `latest.json` points at, even when a rollback left it older than those.
+  Without a readable `latest.json` (deleted, invalid, or a bucket that is no
+  longer public) it deletes nothing.
+- Every other `<semver>/<build>/` folder goes whole: its APKs and its
+  `release.json` in one request. Folders with other names, `latest.json` and
+  the folders of other apps are never touched.
+- `--keep 0` is refused. Keep at least 2: a device that read `latest.json`
+  just before a publish then downloads the build it was told about.
+- It needs the credentials of a publish, even with `--dry-run`: only
+  publishers may list the bucket. Without a terminal to ask (CI) it needs
+  `--yes`.
+- Storage's listing compares names without case, so the folders of two apps
+  in one bucket must differ by more than case (`com.acme.Shop` and
+  `com.acme.shop` would mix their newest builds).
+
+To prune on every publish, set `prune_keep: <n>` in `pubspec.yaml`; it is off
+by default, and `n` must be 2 or more, since devices may read the previous
+`latest.json` from the CDN for up to 60 s. It runs right after `latest.json`
+moves. If it fails, the release is out anyway, so the publish only warns.
 
 ## Rolling back
 

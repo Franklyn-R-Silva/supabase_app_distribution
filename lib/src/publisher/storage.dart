@@ -264,6 +264,75 @@ class Storage {
         }
       });
 
+  /// The entries right under [prefix] (ending in `/`), every page of them:
+  /// files with their size, folders with a `null` size.
+  Future<List<({String name, int? size})>> list(String prefix) async {
+    const limit = 100;
+    final entries = <({String name, int? size})>[];
+    for (var offset = 0; ; offset += limit) {
+      final page = await _net('listing $prefix', retry: true, () async {
+        final response = await _open(
+          'POST',
+          Uri.parse('$url/storage/v1/object/list/$bucket'),
+          {..._auth, 'content-type': 'application/json'},
+          utf8.encode(
+            jsonEncode({
+              'prefix': prefix,
+              'limit': limit,
+              'offset': offset,
+              'sortBy': {'column': 'name', 'order': 'asc'},
+            }),
+          ),
+        );
+        final body = await _read(response);
+        if (response.statusCode != 200) {
+          throw PublishException(
+            explainHttpError(response.statusCode, body, 0, bucket),
+          );
+        }
+        return (jsonDecode(body) as List<Object?>).cast<Map<String, Object?>>();
+      });
+      for (final entry in page) {
+        // Storage lists a folder as an entry without id.
+        final metadata = entry['metadata'] as Map<String, Object?>?;
+        entries.add((
+          name: entry['name']! as String,
+          size: entry['id'] == null
+              ? null
+              : (metadata?['size'] as num?)?.toInt() ?? 0,
+        ));
+      }
+      if (page.length < limit) return entries;
+    }
+  }
+
+  /// Deletes [paths] in one request, and fails unless Storage deleted all of
+  /// them.
+  Future<void> delete(List<String> paths) =>
+      _net('deleting ${paths.first}', () async {
+        final response = await _open(
+          'DELETE',
+          Uri.parse('$url/storage/v1/object/$bucket'),
+          {..._auth, 'content-type': 'application/json'},
+          utf8.encode(jsonEncode({'prefixes': paths})),
+        );
+        final body = await _read(response);
+        if (response.statusCode != 200) {
+          throw PublishException(
+            explainHttpError(response.statusCode, body, 0, bucket),
+          );
+        }
+        // RLS hides what it refuses: a denied delete is a 200 with fewer rows.
+        final deleted = (jsonDecode(body) as List<Object?>).length;
+        if (deleted != paths.length) {
+          throw PublishException(
+            'Storage deleted $deleted of the ${paths.length} files of '
+            '${paths.first.substring(0, paths.first.lastIndexOf('/'))}.\n'
+            '${cut(body)}',
+          );
+        }
+      });
+
   /// Whether the bucket is public, or `null` when it does not exist.
   Future<bool?> bucketIsPublic() =>
       _net('reading bucket $bucket', retry: true, () async {

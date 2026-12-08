@@ -32,6 +32,7 @@ const List<String> pubspecOptionKeys = [
   'signing_sha256',
   'build_command',
   'apk_path',
+  'prune_keep',
 ];
 
 /// Reads a `.env` file of `KEY=value` lines.
@@ -265,13 +266,15 @@ Map<String, String> readPubspecOptions(String pubspec) {
         'pubspec.yaml. Known keys: ${pubspecOptionKeys.join(', ')}.',
       );
     }
-    if (value is! String || value.trim().isEmpty) {
+    // A count may be a YAML number; other values stay text, as 1.10 is 1.1.
+    final text = key == 'prune_keep' && value is int ? '$value' : value;
+    if (text is! String || text.trim().isEmpty) {
       throw PublishException(
         '`$key` under `supabase_app_distribution:` in pubspec.yaml must be a '
         'non-empty text (quote it).',
       );
     }
-    options[key! as String] = value.trim();
+    options[key! as String] = text.trim();
   }
   return options;
 }
