@@ -57,6 +57,15 @@ create table storage.objects (
   owner_id  text,
   unique (bucket_id, name)
 );
+-- As Supabase defines it: the last part of the path.
+create function storage.filename(name text) returns text language plpgsql as $$
+declare
+  _parts text[];
+begin
+  select string_to_array(name, '/') into _parts;
+  return _parts[array_length(_parts, 1)];
+end
+$$;
 alter table storage.buckets enable row level security;
 alter table storage.objects enable row level security;
 grant all on storage.buckets, storage.objects to anon, authenticated, service_role;
@@ -251,7 +260,7 @@ $$;
 -- Writes to the bucket
 -- =============================================================================
 
-\echo '== a publisher uploads, lists, upserts, moves and deletes in the bucket'
+\echo '== a publisher uploads, lists, upserts latest.json and deletes in the bucket, but changes no published build'
 do $$
 begin
   perform test.act_as('authenticated', md5('alice')::uuid);
@@ -261,11 +270,15 @@ begin
   perform test.upsert(test.bucket(), 'com.example.app/latest.json');
   assert (select owner_id from storage.objects where name = 'com.example.app/latest.json') = 'replaced',
          'the second upsert replaces latest.json';
-  assert (select count(*) from storage.objects) = 2, 'she lists what she wrote';
+  -- A 0.1.0 publisher upserts every file: a new path is a plain insert.
+  perform test.upsert(test.bucket(), 'com.example.app/1.0.1/app-release.apk');
+  perform test.expect_error(format($q$select test.upsert(%L, 'com.example.app/1.0.0/app-release.apk')$q$, test.bucket()),
+                            '42501');
+  assert (select count(*) from storage.objects) = 3, 'she lists what she wrote';
   assert test.rows(format($q$update storage.objects set name = 'com.example.app/1.0.0/app.apk'
-                              where bucket_id = %L and name like '%%.apk'$q$, test.bucket())) = 1,
-         'she renames inside the bucket';
-  assert test.rows(format('delete from storage.objects where bucket_id = %L', test.bucket())) = 2,
+                              where bucket_id = %L and name like '%%.apk'$q$, test.bucket())) = 0,
+         'she renames no APK';
+  assert test.rows(format('delete from storage.objects where bucket_id = %L', test.bucket())) = 3,
          'she deletes';
   perform test.act_as('postgres');
 end

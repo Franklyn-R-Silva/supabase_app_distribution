@@ -141,11 +141,15 @@ create policy "app_distribution: only publishers upload"
   on storage.objects as restrictive for insert to authenticated
   with check (bucket_id <> (select public.app_distribution_bucket()) or (select public.app_distribution_is_publisher()));
 
+-- And latest.json only: a published APK or release.json is never replaced,
+-- even by a publisher that upserts every file.
 drop policy if exists "app_distribution: only publishers overwrite" on storage.objects;
 create policy "app_distribution: only publishers overwrite"
   on storage.objects as restrictive for update to authenticated
-  using (bucket_id <> (select public.app_distribution_bucket()) or (select public.app_distribution_is_publisher()))
-  with check (bucket_id <> (select public.app_distribution_bucket()) or (select public.app_distribution_is_publisher()));
+  using (bucket_id <> (select public.app_distribution_bucket())
+         or ((select public.app_distribution_is_publisher()) and storage.filename(name) = 'latest.json'))
+  with check (bucket_id <> (select public.app_distribution_bucket())
+              or ((select public.app_distribution_is_publisher()) and storage.filename(name) = 'latest.json'));
 
 drop policy if exists "app_distribution: only publishers delete" on storage.objects;
 create policy "app_distribution: only publishers delete"

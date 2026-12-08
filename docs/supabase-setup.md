@@ -13,8 +13,9 @@ It sets up:
 - the table `app_distribution_publishers`: the user accounts that may
   publish. Apps can neither read nor change it;
 - policies on `storage.objects` that let those users, and only them, list,
-  upload, overwrite and delete objects in that bucket, even where another
-  policy of yours would let others write there.
+  upload and delete objects in that bucket, and overwrite `latest.json`, even
+  where another policy of yours would let others write there. A published
+  APK or `release.json` is never overwritten, not even by a publisher.
 
 ## Run the SQL
 
