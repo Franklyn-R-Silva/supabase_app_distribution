@@ -659,7 +659,11 @@ class Publisher {
   /// Tells the apps that listen for releases (`UpdateGate.listenForReleases`)
   /// to check now, unless `--no-notify`; `--dry-run` only prints it. The
   /// release is out whatever happens here: a failure only warns.
-  Future<void> _notify(Storage storage, String folder, Set<String> flags) async {
+  Future<void> _notify(
+    Storage storage,
+    String folder,
+    Set<String> flags,
+  ) async {
     final topic = StorageLayout.releaseTopic(folder);
     if (flags.contains('--no-notify')) return;
     if (flags.contains('--dry-run')) {
@@ -1170,7 +1174,8 @@ class Publisher {
       if (percent < 100) {
         if (dryRun) {
           out.writeln('--dry-run: would raise it to $percent%.');
-          return _notify(storage, folder, flags);
+          await _notify(storage, folder, flags);
+          return;
         }
         await unchanged();
         await storage.uploadText(
@@ -1180,7 +1185,8 @@ class Publisher {
           overwrite: true,
         );
         out.writeln('${candidate.version} now goes to $percent% of devices.');
-        return _notify(storage, folder, flags);
+        await _notify(storage, folder, flags);
+        return;
       }
       // As a publish: a later release never lowers a forced update.
       final promoted = ReleaseManifest.fromJson({
@@ -1196,7 +1202,8 @@ class Publisher {
           '--dry-run: would point latest.json at ${candidate.version} and '
           'delete candidate.json.',
         );
-        return _notify(storage, folder, flags);
+        await _notify(storage, folder, flags);
+        return;
       }
       await unchanged();
       // latest.json first: should the delete fail, apps skip a candidate

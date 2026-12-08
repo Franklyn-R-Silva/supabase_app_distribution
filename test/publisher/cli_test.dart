@@ -1500,10 +1500,12 @@ supabase_app_distribution:
       expect(release.rolloutPercent, isNull);
       expect(fake.objects[latestKey], before);
       expect(out.toString(), contains('Published 1.1.0+3 to 10% of devices.'));
+      expect(fake.broadcasts, hasLength(1));
 
       expect(await run(['rollout', '50']), 0, reason: '$err');
       expect(fake.manifest(candidateKey).rolloutPercent, 50);
       expect(fake.objects[latestKey], before);
+      expect(fake.broadcasts, hasLength(2));
       // Only up: halt is the way back.
       expect(await run(['rollout', '30']), 1);
       expect(err.toString(), contains('A rollout only goes up'));
@@ -1511,10 +1513,12 @@ supabase_app_distribution:
       expect(out.toString(), contains('Already at 50%'));
       expect(fake.manifest(candidateKey).rolloutPercent, 50);
       expect(fake.objects[latestKey], before);
+      expect(fake.broadcasts, hasLength(2));
 
-      expect(await run(['promote']), 0, reason: '$err');
+      expect(await run(['promote', '--no-notify']), 0, reason: '$err');
       expect(fake.manifest(latestKey).toJson(), release.toJson());
       expect(fake.objects.containsKey(candidateKey), isFalse);
+      expect(fake.broadcasts, hasLength(2));
     });
 
     test('rollout 100 promotes, keeping a forced update latest.json gained '
@@ -1532,6 +1536,7 @@ supabase_app_distribution:
         ),
       );
       expect(await run(['rollout', '100']), 0, reason: '$err');
+      expect(fake.broadcasts, hasLength(2));
       final latest = fake.manifest(latestKey);
       expect(latest.version, '1.1.0+3');
       expect(latest.minSupportedBuild, 2);
@@ -1589,6 +1594,8 @@ supabase_app_distribution:
       fake.objects[candidateKey] = utf8.encode('{"build": ');
       expect(await run(['halt']), 0, reason: '$err');
       expect(fake.objects.containsKey(candidateKey), isFalse);
+      // Only the publish told the apps: a halt has nothing to offer.
+      expect(fake.broadcasts, hasLength(1));
     });
 
     test('rollout and promote write nothing when a pointer moved while they '
