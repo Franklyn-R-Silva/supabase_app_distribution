@@ -19,7 +19,7 @@ problems [privately](SECURITY.md), not in an issue.
 
 ## Your first contribution in 5 minutes
 
-You need Git and **Flutter 3.44 or newer**, the oldest version `pubspec.yaml`
+You need Git and **Flutter 3.47 or newer**, the oldest version `pubspec.yaml`
 supports; any current stable works. The SQL tests also need **Docker**.
 
 ```sh
@@ -162,7 +162,7 @@ Every PR runs these, and a PR is merged only when they are green:
 |---|---|
 | `check` | format, `flutter analyze --fatal-infos`, `flutter pub publish --dry-run` |
 | `test (stable)`, `test (beta)` | the Dart suite on both channels |
-| `min Flutter (3.44.0)` | analyze and the Dart suite on the oldest Flutter the pubspec allows |
+| `min Flutter (3.47.0)` | analyze and the Dart suite on the oldest Flutter the pubspec allows |
 | `pana` | pub.dev's score; any lost point fails |
 | `sql` | `tool/test_sql.sh` on Postgres 17 |
 | `dependency review` | blocks a PR that brings in a dependency with a known vulnerability |

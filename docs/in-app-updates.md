@@ -73,9 +73,10 @@ foreground.
   silent and is retried on the next resume. A failed download or install shows
   why, and "Try again".
 
-The built-in UI uses the app's Material theme, announces progress and
-failures to screen readers, and reflows with large text. To draw your own, see
-[Your own UI](#your-own-ui).
+The built-in UI uses the app's `material_ui` theme (an app still on
+`package:flutter/material.dart` gets the default colors), announces
+progress and failures to screen readers, and reflows with large text. To
+draw your own, see [Your own UI](#your-own-ui).
 
 ### Texts
 

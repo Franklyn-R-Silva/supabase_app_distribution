@@ -22,10 +22,12 @@ screenshots:
     path: screenshots/publish.gif
 
 environment:
+  # Flutter 3.47 brings Dart 3.13. Raising this moves the language version,
+  # whose formatter rewrites code across the repo: a change of its own.
   sdk: ^3.8.0
-  # The Android plugin uses the plugin template of Flutter 3.44+, which has no
-  # kotlin-android: from 3.44 on, Flutter applies Kotlin to such plugins.
-  flutter: ">=3.44.0"
+  # material_ui needs 3.47+. (The Android plugin needs 3.44+ anyway: its
+  # template has no kotlin-android, which Flutter applies itself since 3.44.)
+  flutter: ">=3.47.0"
 
 dependencies:
   # SHA-256 of the APK: the publisher writes it, the app checks the download.
@@ -33,6 +35,9 @@ dependencies:
   flutter:
     sdk: flutter
   http: ^1.2.0
+  # Material without package:flutter/material.dart, which Flutter 3.50
+  # deprecates; UpdateGate is built with it.
+  material_ui: ^1.4.0
   # The pure Dart client: supabase_flutter apps pass Supabase.instance.client,
   # which is this package's SupabaseClient.
   supabase: ^2.3.0

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Breaking:** the minimum is now Flutter 3.47 (Dart 3.13). `UpdateGate` imports Material from `package:material_ui`, since Flutter 3.50 deprecates `package:flutter/material.dart` and `material_ui` needs 3.47. The built-in UI now follows a theme set through `material_ui`: an app still on `package:flutter/material.dart` sees it in the default colors until it runs `dart fix --apply --code=migrate_design_widgets` (#65).
 - `UpdateGate.bannerBuilder` and `UpdateGate.requiredBuilder` let the app draw the update UI while the gate keeps the checks, the required update and the layout; `UpdateState` and `UpdateStep` describe the update to them (#55).
 - `dart run supabase_app_distribution prune --keep <n>` deletes all but the newest `n` builds from the bucket, always keeping the one `latest.json` points at; `--dry-run` shows what would go and the space freed, it asks before deleting unless `--yes`, and `prune_keep: <n>` in pubspec.yaml runs it after every publish (#57).
 - `dart run supabase_app_distribution link` prints the version, size and public link of the published APK, for a device's first install; docs/publishing.md has a "First install" section, "Install unknown apps" included (#63).

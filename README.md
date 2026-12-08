@@ -6,7 +6,7 @@
   <a href="https://pub.dev/packages/supabase_app_distribution"><img src="https://img.shields.io/pub/v/supabase_app_distribution" alt="pub version"></a>
   <a href="https://pub.dev/packages/supabase_app_distribution/score"><img src="https://img.shields.io/pub/points/supabase_app_distribution?label=pub%20points&color=brightgreen" alt="pub points"></a>
   <a href="https://pub.dev/packages/supabase_app_distribution/score"><img src="https://img.shields.io/pub/likes/supabase_app_distribution" alt="likes"></a>
-  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.44.0-blue" alt="Flutter SDK"></a>
+  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.47.0-blue" alt="Flutter SDK"></a>
   <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml"><img src="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
   <a href="https://www.bestpractices.dev/projects/17700"><img src="https://www.bestpractices.dev/projects/17700/badge" alt="OpenSSF Best Practices"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
@@ -35,7 +35,7 @@ who may publish live in the Supabase project you already run.
 An optional update is a banner below the app: it shows the size and the
 release notes, then the download, then hands the APK to Android's installer.
 A required one replaces the app until it is installed. Both follow the app's
-Material theme.
+`material_ui` theme.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/update-flow.gif" alt="A notes app on a phone: a teal banner appears at the bottom reading Version 1.4.0 is available (31.1 MB) with two release notes and the buttons Not now and Update; Update is tapped, the banner counts the download up to 100% with a progress bar, then shows Installing the update" width="300">
@@ -244,6 +244,10 @@ Supabase Studio is read leniently: `"12"` is accepted as build 12.
 
 ## Limits
 
+- **Flutter 3.47 (Dart 3.13) or later, with `package:material_ui`.** The
+  built-in UI follows a theme set through `material_ui`; an app still on
+  `package:flutter/material.dart` sees it in the default colors until it runs
+  `dart fix --apply --code=migrate_design_widgets`.
 - **Android only.** On other platforms `checkForUpdate()` returns `null` and
   `UpdateGate` shows the app as it is.
 - **Android refuses downgrades.** The build number only grows. To roll back,

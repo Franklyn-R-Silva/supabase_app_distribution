@@ -1,8 +1,4 @@
-// shortcut: Flutter 3.50 deprecates this import for package:material_ui,
-// which the older Flutter versions this package supports lack; switch
-// when the minimum Flutter ships it.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'release_manifest.dart';
 import 'supabase_app_distribution.dart';
