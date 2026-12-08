@@ -9,6 +9,8 @@
 # update:       Android 12+ replaces the app without asking: versionCode
 #               becomes 2 and the "tap to open" notification is posted.
 # confirmation: below Android 12 the system installer's screen opens instead.
+#               Left unanswered, its session is dropped by the next run's
+#               install instead of keeping a second copy of the APK.
 set -euo pipefail
 
 if [[ $# != 3 || ! $3 =~ ^(update|confirmation)$ ]]; then
@@ -46,6 +48,17 @@ has() { grep -qE "$1" <<<"$2"; }
 build_is_2() { has 'versionCode=2 ' "$(adb shell dumpsys package "$app")"; }
 notice_posted() { has "NotificationRecord.*pkg=$app " "$(adb shell dumpsys notification --noredact)"; }
 installer_on_top() { has 'ResumedActivity.*packageinstaller' "$(adb shell dumpsys activity activities)"; }
+# The app's active installer sessions, one "<id> committed|open" per line.
+sessions() {
+  adb shell dumpsys package installs | awk -v app="$app" '
+    /install sessions:/ { active = /Active/; next }
+    active && /Session [0-9]+:/ { id = $2 + 0 }
+    active && index($0, app) { mine[id] = 1 }
+    active && /mCommitted=true/ { committed[id] = 1 }
+    END { for (s in mine) print s, ((s in committed) ? "committed" : "open") }'
+}
+# Only one session, committed, and not the first run's.
+second_alone() { [[ $(sessions) =~ ^([0-9]+)\ committed$ && ${BASH_REMATCH[1]} != "$first" ]]; }
 
 # Retries the command every 2 seconds for up to $1 seconds.
 wait_for() {
@@ -75,4 +88,13 @@ if [[ $expect == update ]]; then
 else
   wait_for 300 installer_on_top || fail "The system installer's confirmation did not open."
   echo "The system installer's confirmation is open."
+  # Unanswered, then the app killed: its committed session stays behind,
+  # holding a copy of the APK, until the next install drops it.
+  adb shell am force-stop "$app"
+  first=$(sessions)
+  [[ $first =~ ^([0-9]+)\ committed$ ]] || fail "Expected one committed session, found: ${first:-none}."
+  first=${BASH_REMATCH[1]}
+  adb shell am start -n "$app/.MainActivity"
+  wait_for 300 second_alone || fail "The second install did not replace session $first: $(sessions | tr '\n' ' ')"
+  echo "The second install replaced session $first instead of adding one."
 fi

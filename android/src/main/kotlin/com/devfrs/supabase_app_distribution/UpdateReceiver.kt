@@ -41,6 +41,7 @@ class UpdateReceiver : BroadcastReceiver() {
         private const val TAG = "SupabaseAppDistribution"
         private const val PREFS = "supabase_app_distribution"
         private const val REOPEN_UNTIL = "reopen_until"
+        private const val REOPEN_SESSION = "reopen_session"
         private const val CHANNEL = "supabase_app_distribution"
         private const val NOTICE_ID = 0x5AD2
 
@@ -51,12 +52,15 @@ class UpdateReceiver : BroadcastReceiver() {
         private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
         // commit(), not apply(): the process may die before an async write lands.
-        fun markReopen(context: Context) {
-            prefs(context).edit().putLong(REOPEN_UNTIL, System.currentTimeMillis() + WINDOW_MS).commit()
+        fun markReopen(context: Context, sessionId: Int) {
+            prefs(context).edit()
+                .putLong(REOPEN_UNTIL, System.currentTimeMillis() + WINDOW_MS)
+                .putInt(REOPEN_SESSION, sessionId)
+                .commit()
         }
 
         fun clearReopen(context: Context) {
-            prefs(context).edit().remove(REOPEN_UNTIL).apply()
+            prefs(context).edit().remove(REOPEN_UNTIL).remove(REOPEN_SESSION).apply()
         }
 
         fun cancelNotice(context: Context) {
@@ -69,8 +73,13 @@ class UpdateReceiver : BroadcastReceiver() {
             val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
             // Failed or cancelled: no replacement is coming, so the mark must not
             // reopen the app on an install it did not start. Even with no call
-            // waiting any more (a cancelled confirmation).
-            if (status != PackageInstaller.STATUS_PENDING_USER_ACTION && status != PackageInstaller.STATUS_SUCCESS) {
+            // waiting any more (a cancelled confirmation). Only the marked
+            // session's: an older one, abandoned by the next install, reports
+            // ABORTED late.
+            val session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+            if (status != PackageInstaller.STATUS_PENDING_USER_ACTION && status != PackageInstaller.STATUS_SUCCESS &&
+                session == prefs(context).getInt(REOPEN_SESSION, -1)
+            ) {
                 clearReopen(context)
             }
             statusListener?.invoke(intent)

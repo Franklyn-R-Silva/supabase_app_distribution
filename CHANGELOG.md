@@ -10,6 +10,7 @@
 - `--split-per-abi`, or `split_per_abi: true` in pubspec.yaml, builds and publishes one APK per ABI, each checked like a single APK; `download()` takes the device's own through `Build.SUPPORTED_ABIS`, and the top-level APK stays the `arm64-v8a` one for older apps. Smaller downloads, and APKs under the Supabase Free plan's 50 MB file limit (#56).
 - `install()` says when Android's developer verification blocked a silent update (Android 16 QPR2+, apps that target API 37+), still as `UpdateFailure.installFailed`; after a confirmation the app is not told (#73).
 - Docs: "Developer verification" in docs/publishing.md: when it applies, registering the app with its signing key, the free limited distribution account, and the `adb` and advanced-flow fallbacks (#73).
+- `install()` abandons the sessions of earlier tries before creating its own: a confirmation left unanswered or an app killed mid-copy no longer leaves a full copy of the APK in the device's storage, which could make the next try fail with `INSUFFICIENT_STORAGE`. Their late `ABORTED` status no longer cancels the reopening of the app after the current update (#81).
 
 ## 0.1.0
 
