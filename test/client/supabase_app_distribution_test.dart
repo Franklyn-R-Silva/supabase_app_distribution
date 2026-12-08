@@ -1171,7 +1171,27 @@ void main() {
       }
     });
 
+    // As if the last call were an hour old.
+    void age() => state().writeAsStringSync(
+      jsonEncode({
+        ...saved(),
+        'at': DateTime.now()
+            .subtract(const Duration(minutes: 61))
+            .millisecondsSinceEpoch,
+      }),
+    );
+
     const mismatch = UpdateException(UpdateFailure.signatureMismatch, 'x');
+
+    test('the SQL takes every UpdateFailure, and no other name', () {
+      // A name the SQL lacks would make every check-in of a failed device
+      // fail, and the device vanish from `status` when it matters most.
+      final sql = File('supabase/app_distribution.sql').readAsStringSync();
+      final list = RegExp(r'p_failure not in \(([^)]*)\)').firstMatch(sql)!;
+      expect(RegExp(r"'(\w+)'").allMatches(list[1]!).map((m) => m[1]).toSet(), {
+        for (final failure in UpdateFailure.values) failure.name,
+      });
+    });
 
     test('are off by default', () async {
       final d = SupabaseAppDistribution(recording());
@@ -1218,14 +1238,7 @@ void main() {
       });
 
       // An hour later the same goes again, failure included.
-      state().writeAsStringSync(
-        jsonEncode({
-          ...saved(),
-          'at': DateTime.now()
-              .subtract(const Duration(minutes: 61))
-              .millisecondsSinceEpoch,
-        }),
-      );
+      age();
       await check(d);
       await settled(3);
       expect(body(2), body(1));
@@ -1238,31 +1251,46 @@ void main() {
       expect(body(3), {...body(0), 'p_build': 9});
     });
 
-    test('never hold up or break a check, and keep a failure until it is '
-        'sent', () async {
+    test('never hold up or break a check; after a failed call, wait for the '
+        'next hour, keeping the failure', () async {
       final never = Completer<http.Response>();
       answer = (_) => never.future;
-      final hung = distribution();
-      expect((await check(hung).timeout(const Duration(seconds: 5)))?.build, 8);
+      expect(
+        (await check(
+          distribution(),
+        ).timeout(const Duration(seconds: 5)))?.build,
+        8,
+      );
       await until(() => sent.length == 1);
 
+      // Refused for good (a full table), a proxy's page, no connection.
       final failing = <Future<http.Response> Function(http.Request)>[
-        (_) async => http.Response('{"code":"22023","message":"build"}', 400),
+        (_) async => http.Response('{"code":"54000","message":"full"}', 400),
         (_) async => http.Response('<html>Bad gateway</html>', 502),
         (_) async => throw http.ClientException('offline'),
       ];
       for (final (i, fail) in failing.indexed) {
         answer = fail;
-        final d = distribution();
-        expect((await check(d))?.build, 8, reason: '$i');
-        reportFailure(d, _release(build: 9), mismatch);
-        await until(() => sent.length == 3 + 2 * i);
+        age();
+        expect((await check(distribution()))?.build, 8, reason: '$i');
+        await until(() => sent.length == 2 + i);
       }
+      final d = distribution();
+      reportFailure(d, _release(build: 9), mismatch);
+      await until(() => sent.length == 5);
+      expect(body(4), containsPair('p_failure', 'signatureMismatch'));
 
+      // Within the hour of that attempt, nothing goes, even once it would
+      // get through.
+      await check(d);
       answer = (_) async => http.Response('', 204);
       await check(distribution());
-      await settled(8);
-      expect(body(7), containsPair('p_failure', 'signatureMismatch'));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(sent, hasLength(5));
+      age();
+      await check(distribution());
+      await settled(6);
+      expect(body(5), body(4));
       never.complete(http.Response('', 204));
     });
 

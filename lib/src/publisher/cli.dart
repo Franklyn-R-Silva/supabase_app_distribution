@@ -1388,14 +1388,10 @@ class Publisher {
     final storage = Storage(url, app.bucket, out);
     try {
       await _signIn(storage, auth, app.settings);
-      final now = DateTime.now();
-      final rows = await storage.checkIns(
-        folder,
-        since: now.subtract(const Duration(days: 30)),
-      );
+      final rows = await storage.fleet(folder);
       if (rows == null) {
         throw const PublishException(
-          'This project has no fleet view yet (app_distribution_devices is '
+          'This project has no fleet view yet (app_distribution_fleet is '
           'missing). Run\n`dart run supabase_app_distribution init` and apply '
           'the migration it writes.',
         );
@@ -1422,19 +1418,18 @@ class Publisher {
       }
       // Devices that stopped checking in (uninstalled, broken) are counted
       // apart, so they do not skew the shares.
-      final week = now.subtract(const Duration(days: 7));
       final seen = <int, int>{};
       final unseen = <int, int>{};
       final versions = <int, String>{};
       final failures = <String, int>{};
       for (final row in rows) {
-        final counts = row.checkedAt.isBefore(week) ? unseen : seen;
-        counts[row.build] = (counts[row.build] ?? 0) + 1;
+        final counts = row.recent ? seen : unseen;
+        counts[row.build] = (counts[row.build] ?? 0) + row.devices;
         if (row.semver != null) versions[row.build] ??= row.semver!;
         if (row.failure != null) {
           final key =
               '${row.failure!.padRight(18)} to build ${row.failureBuild}';
-          failures[key] = (failures[key] ?? 0) + 1;
+          failures[key] = (failures[key] ?? 0) + row.devices;
         }
       }
       void table(Map<int, int> counts, {required bool shares}) {

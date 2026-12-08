@@ -602,6 +602,11 @@ do $$
 declare
   v_as record;
 begin
+  -- Two more, silent for 10 days since an update to 43 failed.
+  insert into public.app_distribution_devices
+         (install_id, folder, build, semver, last_failure, last_failure_build, checked_at)
+  select md5(d)::uuid, 'com.example.app', 42, '1.4.0', 'corrupted', 43, now() - interval '10 days'
+    from unnest(array['device-4', 'device-5']) d;
   for v_as in select * from (values ('authenticated', md5('bob')::uuid),
                                     ('authenticated', md5('anonymous')::uuid)) v(role, user_id) loop
     perform test.act_as(v_as.role, v_as.user_id);
@@ -613,13 +618,16 @@ begin
   end loop;
   perform test.act_as('authenticated', md5('alice')::uuid);
   assert public.app_distribution_is_publisher(), 'alice is a publisher';
-  assert (select count(*) from public.app_distribution_devices) = 3, 'alice reads every check-in';
+  assert (select count(*) from public.app_distribution_devices) = 5, 'alice reads every check-in';
   -- device-2 checked in 40 days ago: out of the view.
-  assert (select string_agg(concat_ws(' ', folder, build, semver, devices), ', ' order by folder, build)
+  assert (select string_agg(concat_ws(' ', folder, build, semver, seen_in_7_days, last_failure, last_failure_build,
+                                      devices), ', ' order by folder, build)
             from public.app_distribution_fleet)
-         = 'com.example.app 43 1.5.0 1, com.example.other 7 2.0.0-beta.1+7 1',
-         'the view counts the devices per build over the last 30 days';
+         = 'com.example.app 42 1.4.0 f corrupted 43 2, com.example.app 43 1.5.0 t 1, '
+           'com.example.other 7 2.0.0-beta.1+7 t 1',
+         'the view counts the devices of the last 30 days per build, week and failure';
   perform test.act_as('postgres');
+  delete from public.app_distribution_devices where install_id in (md5('device-4')::uuid, md5('device-5')::uuid);
 end
 $$;
 

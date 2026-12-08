@@ -573,10 +573,10 @@ a build with that option on, and only those that checked in.
 - The numbers are a diagnostic, not an audit: anyone with the publishable key
   can send made-up check-ins.
 
-The SQL of this version adds the table, its view `app_distribution_fleet`
-(devices per build over the last 30 days, for the SQL editor) and the
-function apps call: run `dart run supabase_app_distribution init` again and
-apply the new migration.
+The SQL of this version adds the table, the view `app_distribution_fleet`
+that `status` reads in one request (devices per build, week and failure,
+also handy in the SQL editor) and the function apps call: run
+`dart run supabase_app_distribution init` again and apply the new migration.
 
 ## Rolling back
 

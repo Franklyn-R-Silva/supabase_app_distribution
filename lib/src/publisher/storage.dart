@@ -10,16 +10,6 @@ const int tusChunkSize = 6 * 1024 * 1024;
 
 const _apkType = 'application/vnd.android.package-archive';
 
-/// The last check-in of one install, as `status` reads it: the build it runs
-/// and the kind of its last failed update, with the build that update was to.
-typedef CheckIn = ({
-  int build,
-  String? semver,
-  String? failure,
-  int? failureBuild,
-  DateTime checkedAt,
-});
-
 /// The Supabase REST calls the publisher makes: Auth login, Storage uploads
 /// and public reads, and bucket setup.
 class Storage {
@@ -415,54 +405,57 @@ class Storage {
         }
       });
 
-  /// The check-ins of the installs of [folder] since [since] (the fleet
-  /// view), every page of them; `null` when the SQL setup has no fleet view.
-  Future<List<CheckIn>?> checkIns(
-    String folder, {
-    required DateTime since,
-  }) async {
-    final rows = <CheckIn>[];
-    // Pages end where the project's "Max rows" (1000 by default) cuts them,
-    // whatever it is set to: only an empty one ends the list.
-    while (true) {
-      final page = await _net('reading the check-ins', retry: true, () async {
-        final uri = Uri.parse('$url/rest/v1/app_distribution_devices').replace(
-          queryParameters: {
-            'select': 'build,semver,last_failure,last_failure_build,checked_at',
-            'folder': 'eq.$folder',
-            'checked_at': 'gte.${since.toUtc().toIso8601String()}',
-            'order': 'install_id',
-            'offset': '${rows.length}',
-          },
-        );
-        final response = await _open('GET', uri, _auth);
-        final body = await _read(response);
-        if (response.statusCode == 404) return null;
-        if (response.statusCode != 200) {
-          throw PublishException(
-            'Could not read the check-ins (HTTP ${response.statusCode}).\n'
-            '${cut(body)}',
-          );
-        }
-        return _decode(body, (json) {
-          return [
-            for (final row
-                in (json as List<Object?>).cast<Map<String, Object?>>())
-              (
-                build: row['build']! as int,
-                semver: row['semver'] as String?,
-                failure: row['last_failure'] as String?,
-                failureBuild: row['last_failure_build'] as int?,
-                checkedAt: DateTime.parse(row['checked_at']! as String),
-              ),
-          ];
-        });
-      });
-      if (page == null) return null;
-      if (page.isEmpty) return rows;
-      rows.addAll(page);
+  /// The fleet view of [folder]: its devices of the last 30 days, counted
+  /// per build, whether they checked in within 7 days, and their last failed
+  /// update; `null` when the SQL setup has no fleet view.
+  ///
+  /// shortcut: one request, so a project's "Max rows" (1000 by default) cuts
+  /// a folder with that many combinations of build and failure; page it if
+  /// one ever comes close.
+  Future<
+    List<
+      ({
+        int build,
+        String? semver,
+        bool recent,
+        String? failure,
+        int? failureBuild,
+        int devices,
+      })
+    >?
+  >
+  fleet(String folder) => _net('reading the fleet view', retry: true, () async {
+    final uri = Uri.parse('$url/rest/v1/app_distribution_fleet').replace(
+      queryParameters: {
+        'select':
+            'build,semver,seen_in_7_days,last_failure,last_failure_build,'
+            'devices',
+        'folder': 'eq.$folder',
+      },
+    );
+    final response = await _open('GET', uri, _auth);
+    final body = await _read(response);
+    if (response.statusCode == 404) return null;
+    if (response.statusCode != 200) {
+      throw PublishException(
+        'Could not read the fleet view (HTTP ${response.statusCode}).\n'
+        '${cut(body)}',
+      );
     }
-  }
+    return _decode(body, (json) {
+      return [
+        for (final row in (json as List<Object?>).cast<Map<String, Object?>>())
+          (
+            build: row['build']! as int,
+            semver: row['semver'] as String?,
+            recent: row['seen_in_7_days']! as bool,
+            failure: row['last_failure'] as String?,
+            failureBuild: row['last_failure_build'] as int?,
+            devices: row['devices']! as int,
+          ),
+      ];
+    });
+  });
 
   /// Whether the bucket is public, or `null` when it does not exist.
   Future<bool?> bucketIsPublic() =>

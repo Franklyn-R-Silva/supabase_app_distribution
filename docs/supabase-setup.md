@@ -20,8 +20,9 @@ It sets up:
 - the fleet view: the table `app_distribution_devices`, where apps that turn
   on `reportCheckIns` report their build and their last failed update through
   the function `app_distribution_check_in`, and the view
-  `app_distribution_fleet`, devices per build over the last 30 days. Only
-  publishers can read them (see
+  `app_distribution_fleet` that `status` reads: the devices of the last 30
+  days per build, whether they checked in within 7 days, and their last
+  failure. Only publishers can read them (see
   [Fleet view](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md#fleet-view)).
 
 ## Run the SQL

@@ -228,24 +228,30 @@ create policy "app_distribution: publishers read devices"
   on public.app_distribution_devices for select to authenticated
   using ((select public.app_distribution_is_publisher()));
 
--- Devices per build over the last 30 days. security_invoker, so the policy
--- above applies to whoever reads it: publishers only.
+-- What `status` reads, in one request: the devices of the last 30 days per
+-- build, whether they checked in within 7 days, and their last failure.
+-- security_invoker, so the policy above applies to whoever reads it:
+-- publishers only.
 create or replace view public.app_distribution_fleet
 with (security_invoker = true) as
-select folder, build, max(semver) as semver, count(*) as devices, max(checked_at) as last_check_in
+select folder, build, max(semver) as semver,
+       checked_at > now() - interval '7 days' as seen_in_7_days,
+       last_failure, last_failure_build, count(*) as devices
   from public.app_distribution_devices
  where checked_at > now() - interval '30 days'
- group by folder, build;
+ group by folder, build, seen_in_7_days, last_failure, last_failure_build;
 
 revoke all on table public.app_distribution_fleet from public, anon, authenticated, service_role;
 grant select on table public.app_distribution_fleet to authenticated, service_role;
 
 -- What an app calls: it writes the row of its own install id, and nothing
 -- else. security definer, as apps cannot write the table; an empty
--- search_path, as for app_distribution_is_publisher. Every argument is
+-- search_path, as for app_distribution_is_publisher, and pg_catalog.uuid in
+-- the body, as pg_temp comes first for type names. Every argument is
 -- checked, as anyone with the publishable key can call it: the names are
--- those of UpdateFailure in the Dart package, and nothing that reaches the
--- publisher's terminal can carry a control character.
+-- those of UpdateFailure in the Dart package (a Dart test holds them to it),
+-- and nothing that reaches the publisher's terminal can carry a control
+-- character.
 -- The Security Advisor flags it (lints 0028 and 0029): expected, leave it.
 -- Apps check in with the publishable key, signed in or not, so revoking
 -- EXECUTE from anon or authenticated would silently drop their check-ins.
@@ -264,7 +270,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_id uuid;
+  v_id pg_catalog.uuid;
 begin
   -- The 128 random bits the app keeps, as 32 lowercase hex digits.
   if p_install_id is null or p_install_id !~ '^[0-9a-f]{32}$' then
@@ -290,7 +296,7 @@ begin
      or p_failure_build < 1 then
     raise exception 'failure: an UpdateFailure name, with the build it hit' using errcode = '22023';
   end if;
-  v_id := p_install_id::uuid;
+  v_id := p_install_id::pg_catalog.uuid;
   -- A cap on what fake ids can fill: past it, only installs already counted
   -- check in. Raise it here for a larger fleet: 100000 rows take about 20 MB.
   if not exists (select from public.app_distribution_devices where install_id = v_id)

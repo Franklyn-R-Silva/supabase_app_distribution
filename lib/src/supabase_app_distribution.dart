@@ -246,11 +246,23 @@ class SupabaseAppDistribution {
     return why == null;
   }
 
+  // Asked once per instance, so a check and a check-in never make two; a
+  // failed write is tried again on the next call.
+  Future<String>? _id;
+  Future<String> _installId(Map<String, Object?> info) => _id ??= () async {
+    try {
+      return await _keepInstallId(info);
+    } on Object {
+      _id = null;
+      rethrow;
+    }
+  }();
+
   // 128 random bits, written once. In noBackupDir, which Android leaves out
   // of backups: a phone restored from one must not share the old one's id.
   // shortcut: two isolates creating it at the same moment may each use their
   // own for that one check; lock it if a later feature needs it exact.
-  static Future<String> _installId(Map<String, Object?> info) async {
+  static Future<String> _keepInstallId(Map<String, Object?> info) async {
     final file = File(
       '${info['noBackupDir']}/supabase_app_distribution_install_id',
     );
@@ -910,12 +922,19 @@ class SupabaseAppDistribution {
       // abs(): the clock may have been set back.
       final since = (now - (state['at'] as int? ?? 0)).abs();
       if (sent == state['sent'] && since < Duration.millisecondsPerHour) return;
-      // Before the call, so one that fails keeps the failure for the next.
-      if (failure != null) await file.writeAsString(jsonEncode(state));
+      // Noted before the call: the attempt starts the hour, as a full table
+      // or a missing migration fails every time, and a failure stays here
+      // until an update gets past it. Through a copy renamed over it, so a
+      // kill mid-write never loses one.
+      final copy = File('${file.path}.tmp');
+      await copy.writeAsString(
+        jsonEncode({...state, 'at': now, 'sent': sent}),
+        flush: true,
+      );
+      await copy.rename(file.path);
       await client
           .rpc<void>('app_distribution_check_in', params: params)
           .timeout(_timeout);
-      await file.writeAsString(jsonEncode({...state, 'at': now, 'sent': sent}));
     } on Object catch (e) {
       debugPrint('supabase_app_distribution: check-in failed: $e');
     }
