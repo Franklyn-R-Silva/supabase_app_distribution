@@ -64,11 +64,13 @@ foreground.
   that is, the installed build is below the release's `minSupportedBuild` (the
   publisher's `--mandatory` sets it), the app is replaced by a screen that
   cannot be dismissed. Back leaves the app instead of entering it.
-- **Offline**: the last `latest.json` read is kept in the app's cache. When a
-  check fails and that release is required for the installed build, the
-  blocking screen shows anyway; "Update" then fails until there is a
-  connection, and the next resume checks again. Clearing the app's cache
-  forgets it until the next successful check.
+- **Offline**: the last `latest.json` read is kept in the app's private
+  files, outside its cache. When a check fails (no signal, or a captive
+  portal's page instead of the manifest) and that release is required for the
+  installed build, the blocking screen shows anyway; "Update" then fails until
+  there is a connection, and the next resume checks again. Clearing the app's
+  cache, by hand or with a cleaner, keeps it; clearing the app's data forgets
+  it until the next successful check.
 - **Failures**: an automatic check that fails (no signal, server down) stays
   silent and is retried on the next resume. A failed download or install shows
   why, and "Try again".

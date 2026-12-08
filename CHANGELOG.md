@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A required update holds offline in more cases: the last manifest read is kept outside the app's cache, so clearing the cache or a cleaner app no longer forgets it (an app updated while offline keeps the one 0.1.0 cached), and a badly encoded answer, such as a captive portal's page, no longer skips it (#82).
 - The publisher never overwrites a published build: only `latest.json` is uploaded with upsert, so an APK or `release.json` that already exists (two publishes at once) stops the publish with a clear error before `latest.json` moves (#76).
 - The next build number goes above every `<semver>/<build>/` folder in the bucket, not only the one `latest.json` names, so a publish after a rollback, after `latest.json` was deleted, or after a publish that stopped halfway takes a new number instead of reusing one; a `--dry-run` uses the listing when the credentials are set (#76).
 - `prune` reads `latest.json` from the bucket with the publisher's credentials instead of through the CDN, which could serve the pointer from before a rollback and get the build devices are sent back to deleted (#76).
