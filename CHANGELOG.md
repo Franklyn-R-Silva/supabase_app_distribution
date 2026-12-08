@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `UpdateGate.bannerBuilder` and `UpdateGate.requiredBuilder` let the app draw the update UI while the gate keeps the checks, the required update and the layout; `UpdateState` and `UpdateStep` describe the update to them (#55).
+- `dart run supabase_app_distribution prune --keep <n>` deletes all but the newest `n` builds from the bucket, always keeping the one `latest.json` points at; `--dry-run` shows what would go and the space freed, it asks before deleting unless `--yes`, and `prune_keep: <n>` in pubspec.yaml runs it after every publish (#57).
 
 ## 0.1.0
 

@@ -19,6 +19,9 @@ class FakeSupabase {
   final contentTypes = <String, String>{};
   final buckets = <String, bool>{};
   final log = <String>[];
+
+  /// The paths of each delete request.
+  final deletes = <List<String>>[];
   bool publisher = true;
   final _uploads =
       <({String key, String type, int length, BytesBuilder data})>[];
@@ -84,6 +87,51 @@ class FakeSupabase {
         }
         res.add(data);
         return res.close();
+      // Before the upload case, whose prefix it shares.
+      case 'POST' when path.startsWith('${object}list/') && authorized:
+        final query = jsonDecode(utf8.decode(body)) as Map<String, Object?>;
+        final prefix = '${path.split('/').last}/${query['prefix']}';
+        final sizes = <String, int?>{};
+        for (final MapEntry(:key, :value) in objects.entries) {
+          if (!key.startsWith(prefix)) continue;
+          final rest = key.substring(prefix.length);
+          final slash = rest.indexOf('/');
+          if (slash < 0) {
+            sizes[rest] = value.length;
+          } else {
+            sizes[rest.substring(0, slash)] = null;
+          }
+        }
+        final names = sizes.keys.toList()..sort();
+        return reply(
+          200,
+          jsonEncode([
+            for (final name
+                in names
+                    .skip(query['offset']! as int)
+                    .take(query['limit']! as int))
+              sizes[name] == null
+                  ? {'name': name, 'id': null, 'metadata': null}
+                  : {
+                      'name': name,
+                      'id': 'id-$name',
+                      'metadata': {'size': sizes[name]},
+                    },
+          ]),
+        );
+      case 'DELETE' when path.startsWith(object) && authorized:
+        final bucket = path.substring(object.length);
+        final paths =
+            ((jsonDecode(utf8.decode(body)) as Map)['prefixes'] as List)
+                .cast<String>();
+        deletes.add(paths);
+        return reply(
+          200,
+          jsonEncode([
+            for (final p in paths)
+              if (objects.remove('$bucket/$p') != null) {'name': p},
+          ]),
+        );
       case 'POST' when path.startsWith(object) && authorized:
         final key = path.substring(object.length);
         objects[key] = body;
@@ -176,6 +224,7 @@ void main() {
     int? versionCode,
     String package = folder,
     bool aapt2 = true,
+    String? answer,
   }) => Publisher(
     root: app.path,
     environment:
@@ -204,6 +253,7 @@ void main() {
             versionCode: versionCode ?? readPubspecVersion(pubspec('')).build!,
           )
         : throw const BuildToolUnavailable('aapt2 not found.'),
+    readLine: () => answer,
   ).run(args);
 
   test('first publish: builds, uploads the APK, then release.json, then '
@@ -496,6 +546,146 @@ supabase_app_distribution:
     expect(await run(['--notes', ' \n ']), 1);
     expect(RegExp('No release notes').allMatches(err.toString()), hasLength(2));
     expect(builds, isEmpty);
+  });
+
+  group('prune', () {
+    const base = 'downloads_app/$folder';
+
+    void addBuild(
+      String semver,
+      int build, {
+      List<String> files = const ['app-release.apk', 'release.json'],
+      int bytes = 10,
+    }) {
+      for (final file in files) {
+        fake.objects['$base/$semver/$build/$file'] = List.filled(bytes, 1);
+      }
+    }
+
+    test('keeps the newest n and the build latest.json points at, and '
+        'deletes each other build whole', () async {
+      pubspec();
+      // Two pages of listing (100 each) in one semver folder.
+      for (var b = 1; b <= 105; b++) {
+        addBuild('0.1.0', b);
+      }
+      addBuild('1.9.0', 106);
+      addBuild('1.9.0', 107);
+      addBuild(
+        '1.9.0',
+        108,
+        files: [
+          'app-arm64-v8a-release.apk',
+          'app-armeabi-v7a-release.apk',
+          'release.json',
+        ],
+      );
+      addBuild('1.10.0', 109);
+      addBuild('1.10.0', 110);
+      // After a rollback: the pointer sits on an old build.
+      publish(
+        const ReleaseManifest(
+          semver: '1.9.0',
+          build: 107,
+          url: 'u',
+          sha256: 's',
+        ),
+      );
+      const untouched = [
+        '$base/notes/1/readme.txt',
+        '$base/1.0/7/app-release.apk',
+        '$base/1.9.0/beta/app-release.apk',
+        'downloads_app/com.example.other/0.1.0/1/app-release.apk',
+      ];
+      for (final key in untouched) {
+        fake.objects[key] = [1];
+      }
+
+      expect(await run(['prune', '--keep', '2', '--yes']), 0, reason: '$err');
+
+      expect(fake.objects.keys.toSet(), {
+        '$base/latest.json',
+        ...untouched,
+        for (final b in ['1.9.0/107', '1.10.0/109', '1.10.0/110'])
+          for (final f in ['app-release.apk', 'release.json']) '$base/$b/$f',
+      });
+      // One request per build, holding all of its files.
+      expect(fake.deletes, hasLength(107));
+      expect(
+        fake.deletes,
+        contains(
+          unorderedEquals([
+            '$folder/1.9.0/108/app-arm64-v8a-release.apk',
+            '$folder/1.9.0/108/app-armeabi-v7a-release.apk',
+            '$folder/1.9.0/108/release.json',
+          ]),
+        ),
+      );
+      expect(out.toString(), contains('keep    1.9.0/107  (latest.json)'));
+    });
+
+    test('--dry-run shows what would go and the space; without --yes it '
+        'asks', () async {
+      pubspec();
+      addBuild('1.0.0', 1, bytes: 512 * 1024);
+      addBuild('1.0.0', 2, bytes: 512 * 1024);
+      addBuild('1.0.0', 3);
+      publish(
+        const ReleaseManifest(semver: '1.0.0', build: 3, url: 'u', sha256: 's'),
+      );
+      final before = fake.objects.keys.toList();
+
+      expect(await run(['prune', '--keep', '1', '--dry-run']), 0);
+      expect(
+        out.toString(),
+        allOf(
+          contains('delete  1.0.0/1  (2 files, 1.0 MB)'),
+          contains('frees 2.0 MB'),
+          contains('--dry-run: nothing was deleted'),
+        ),
+      );
+      expect(await run(['prune', '--keep', '1'], answer: 'n'), 0);
+      expect(out.toString(), contains('Nothing was deleted.'));
+      expect(fake.objects.keys, before);
+      expect(fake.deletes, isEmpty);
+
+      expect(await run(['prune', '--keep', '1'], answer: 'y'), 0);
+      expect(fake.objects.keys, hasLength(3));
+    });
+
+    test('refuses --keep 0, a missing --keep, and --keep without '
+        'prune', () async {
+      pubspec();
+      addBuild('1.0.0', 1);
+      expect(await run(['prune', '--keep', '0', '--yes']), 1);
+      expect(err.toString(), contains('--keep needs a positive integer'));
+      expect(await run(['prune', '--yes']), 1);
+      expect(err.toString(), contains('prune needs --keep'));
+      expect(await run(['--keep', '1']), 64);
+      expect(builds, isEmpty);
+      expect(fake.objects, hasLength(2));
+    });
+
+    test('prune_keep prunes right after latest.json moves', () async {
+      pubspec(
+        'name: shop\nversion: 1.0.0+3\n'
+        'supabase_app_distribution:\n  prune_keep: 1\n',
+      );
+      addBuild('1.0.0', 1);
+      addBuild('1.0.0', 2);
+      publish(
+        const ReleaseManifest(semver: '1.0.0', build: 2, url: 'u', sha256: 's'),
+      );
+
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+
+      expect(fake.manifest('$base/latest.json').build, 3);
+      expect(fake.objects.keys.toSet(), {
+        '$base/latest.json',
+        '$base/1.0.0/3/app-release.apk',
+        '$base/1.0.0/3/release.json',
+      });
+    });
   });
 
   group('init', () {

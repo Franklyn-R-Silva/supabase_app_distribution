@@ -164,6 +164,7 @@ supabase_app_distribution:
 | `build_command` | `flutter build apk --release` | Replaces the whole build: flavors, `fvm`, `make apk`, dart-defines. |
 | `apk_path` | `build/app/outputs/flutter-apk/app-release.apk` | Where `build_command` leaves the APK. |
 | `signing_sha256` | The key of the published release | Pins the signing certificate from the first publish on. |
+| `prune_keep` | Off | After every publish, deletes all but the newest `n` builds; see [Freeing space](docs/publishing.md#freeing-space). |
 
 The app must read the same place. Without arguments it uses `downloads_app`
 and its own application id; otherwise pass what the publisher uses:
