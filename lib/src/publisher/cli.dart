@@ -583,7 +583,8 @@ class Publisher {
           folder: folder,
           folderFromGradle: app.config['folder'] == null,
           needsAapt2: needsAapt2,
-          publishedPackage: published?.packageName,
+          // A channel-only history pins it too.
+          publishedPackage: (published ?? previous)?.packageName,
         );
         // Recorded for the next publish; each ABI's APK has the same one.
         package = badging?.package;
@@ -613,7 +614,7 @@ class Publisher {
           cert: await _checkSigning(
             apk,
             app.config['signing_sha256'],
-            published,
+            published ?? previous,
             allowNewKey: flags.contains('--allow-new-signing-key'),
           ),
           size: apk.lengthSync(),
@@ -1555,20 +1556,37 @@ class Publisher {
         await _notify(storage, folder, flags);
         return;
       }
-      for (final MapEntry(key: url, value: size) in copies.entries) {
-        final object = url.substring(from.length);
-        await source.copy('$channel/$object', storage.bucket, object);
-        await storage.verifyApk(object, size);
-        out.writeln('Copied $object to ${storage.bucket}.');
-      }
       final releasePath = StorageLayout.release(
         folder,
         release.semver,
         release.build,
       );
-      // Unless an earlier promote that stopped wrote it.
-      if (private &&
-          await storage.readPublic(releasePath, signedIn: true) == null) {
+      // An earlier promote of this release that stopped after writing it: the
+      // APKs are public already, and copying over them needs an overwrite the
+      // policies refuse.
+      final done = private ? await _manifest(storage, releasePath) : null;
+      if (done != null && done.sha256 != release.sha256) {
+        throw PublishException(
+          '$releasePath already exists, for another APK (sha256 '
+          '${done.sha256}),\nso ${release.version} of channel $channel is not '
+          'promoted.',
+        );
+      }
+      if (private && done == null) {
+        for (final MapEntry(key: url, value: size) in copies.entries) {
+          final object = url.substring(from.length);
+          try {
+            await source.copy('$channel/$object', storage.bucket, object);
+          } on PublishException catch (e) {
+            throw PublishException(
+              '${e.message}\nIf an earlier promote stopped after this copy, '
+              'delete ${storage.bucket}/$object in\nSupabase Studio and run '
+              'again.',
+            );
+          }
+          await storage.verifyApk(object, size);
+          out.writeln('Copied $object to ${storage.bucket}.');
+        }
         await storage.uploadText(
           releasePath,
           promoted.encode(),
@@ -1581,7 +1599,7 @@ class Publisher {
               latest?.encode()) {
         throw const PublishException(
           'The channel or latest.json changed while this ran (another publish '
-          'or promote?),\nso nothing was written. Run again.',
+          'or promote?),\nso latest.json was not moved. Run again.',
         );
       }
       await storage.uploadText(
@@ -1735,7 +1753,11 @@ class Publisher {
         'does not ship its SQL setup. Upgrade the package.',
       );
     }
-    final privateChannels = flags.contains('--private-channels');
+    // The setting too: an upgrade or a renamed bucket must carry the private
+    // SQL along, or its policies stop covering the private bucket.
+    final privateChannels =
+        flags.contains('--private-channels') ||
+        app.config['private_channels'] == 'true';
     final extra = File(
       '$packageRoot/supabase/app_distribution_private_channels.sql',
     );

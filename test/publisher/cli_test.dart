@@ -2484,7 +2484,7 @@ supabase_app_distribution:
       );
       expect(
         fake.manifest('$private/beta/$folder/1.1.0/3/release.json').toJson(),
-        beta.toJson(),
+        {...beta.toJson(), 'minSupportedBuild': 1},
       );
       expect(fake.objects[latestKey], before);
       expect(fake.objects.keys.where((k) => k.startsWith(base)), [latestKey]);
@@ -2549,10 +2549,59 @@ supabase_app_distribution:
         'POST /storage/v1/object/$latestKey',
       ]);
 
-      // A promote that stopped after the copy runs again to the end.
+      // A promote that stopped after release.json runs again to the end,
+      // copying nothing.
       fake.objects[latestKey] = before[latestKey]!;
+      fake.log.clear();
       expect(await run(['promote', '--from', 'beta']), 0, reason: '$err');
       expect(fake.manifest(latestKey).toJson(), latest.toJson());
+      expect(fake.log, isNot(contains('POST /storage/v1/object/copy')));
+    });
+
+    test('promote --from never promotes onto another APK of the same '
+        'build', () async {
+      expect(
+        await run(['--channel', 'beta', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      final before = fake.objects[latestKey];
+      const releaseKey = '$base/1.1.0/3/release.json';
+      fake.objects[releaseKey] = utf8.encode(
+        ReleaseManifest.fromJson({
+          ...fake.manifest(betaKey).toJson(),
+          'sha256': 'f' * 64,
+        }).encode(),
+      );
+      expect(await run(['promote', '--from', 'beta']), 1);
+      expect(err.toString(), contains('already exists, for another APK'));
+      expect(fake.objects[latestKey], before);
+
+      // An APK there without its release.json: refused, and said how to fix.
+      fake.objects.remove(releaseKey);
+      fake.objects['$base/1.1.0/3/app-release.apk'] = [1, 2, 3];
+      expect(await run(['promote', '--from', 'beta']), 1);
+      expect(
+        err.toString(),
+        contains('If an earlier promote stopped after this copy, delete'),
+      );
+      expect(fake.objects['$base/1.1.0/3/app-release.apk'], [1, 2, 3]);
+      expect(fake.objects[latestKey], before);
+    });
+
+    test('a channel-only history still pins the signing key', () async {
+      fake.objects.remove(latestKey);
+      expect(
+        await run(['--channel', 'beta', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      expect(await run(['--channel', 'beta', '--notes', 'x'], cert: keyB), 1);
+      expect(
+        err.toString(),
+        contains('signed with a DIFFERENT key from the installed apps'),
+      );
+      expect(fake.manifest(betaKey).version, '1.1.0+3');
     });
 
     test('promote --from copies nothing outside the build folder', () async {
@@ -2828,6 +2877,19 @@ supabase_app_distribution:
         "select 'downloads_app';\n\nselect 2;\n",
       );
       expect(out.toString(), contains('private_channels: true'));
+
+      // The setting alone brings it too, as after an upgrade.
+      pubspec(
+        'name: shop\nsupabase_app_distribution:\n  private_channels: true\n',
+      );
+      File(migration.path).deleteSync();
+      expect(await init([]), 0, reason: '$err');
+      expect(
+        File(
+          Directory('${app.path}/supabase/migrations').listSync().single.path,
+        ).readAsStringSync(),
+        "select 'downloads_app';\n\nselect 2;\n",
+      );
     });
 
     test('fails clearly when the package has no SQL', () async {

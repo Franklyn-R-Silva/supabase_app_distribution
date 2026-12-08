@@ -282,7 +282,8 @@ A hand edit in Supabase Studio is read leniently: `"12"` is accepted as build
 - **The bucket is public.** Anyone with the URL can download the APK. Put
   nothing in it you would not hand out. A
   [private channel](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/supabase-setup.md#private-channels)
-  is the exception: only its signed-in testers can download it.
+  is the exception: only its signed-in testers (and whoever they share it
+  with) can download it.
 - **Not for apps from Google Play.** Play's policy forbids an app it
   distributes from updating itself any other way.
 - **File size.** The project's upload limit applies: 50 MB on the Free plan,

@@ -130,44 +130,43 @@ class Storage {
   /// through the authenticated endpoint instead. Either way past the CDN:
   /// what the bucket holds now, not a copy it may serve for up to 60 s after
   /// it changed.
-  Future<String?> readPublic(String path, {bool signedIn = false}) =>
-      _net('reading $path', retry: true, () async {
-        final uri =
-            Uri.parse(
-              signedIn
-                  ? '$url/storage/v1/object/authenticated/$bucket/$path'
-                  : publicUrl(path),
-            ).replace(
-              // Supabase's documented Smart CDN bypass: a new query is a new
-              // cache entry, fetched from the bucket.
-              queryParameters: {
-                'cacheNonce': '${DateTime.now().microsecondsSinceEpoch}',
-              },
-            );
-        final response = await _open('GET', uri, {
-          if (signedIn) ..._auth,
-          // Objects are cached for 60 s: a proxy could answer with the
-          // previous publish otherwise.
-          'cache-control': 'no-cache',
-        });
-        final body = await _read(response);
-        if (response.statusCode == 200) return body;
-        // Also 404 inside, but a wrong bucket must not read as "nothing
-        // published yet".
-        if (body.toLowerCase().contains('bucket not found')) {
-          throw PublishException(
-            'The bucket "$bucket" was not found'
-            '${signedIn ? '' : ' through its public URL'}: it is missing, '
-            'misspelled${signedIn ? '' : '\nor not public'}. Check --bucket or '
-            '`bucket:` under `supabase_app_distribution:` in\npubspec.yaml, '
-            'or run `dart run supabase_app_distribution init`.',
+  Future<String?> readPublic(String path, {bool signedIn = false}) => _net(
+    'reading $path',
+    retry: true,
+    () async {
+      final uri = Uri.parse(signedIn ? authenticatedUrl(path) : publicUrl(path))
+          .replace(
+            // Supabase's documented Smart CDN bypass: a new query is a new
+            // cache entry, fetched from the bucket.
+            queryParameters: {
+              'cacheNonce': '${DateTime.now().microsecondsSinceEpoch}',
+            },
           );
-        }
-        if (_status(response.statusCode, body) == 404) return null;
-        throw PublishException(
-          'Could not read $uri (HTTP ${response.statusCode}).\n${cut(body)}',
-        );
+      final response = await _open('GET', uri, {
+        if (signedIn) ..._auth,
+        // Objects are cached for 60 s: a proxy could answer with the
+        // previous publish otherwise.
+        'cache-control': 'no-cache',
       });
+      final body = await _read(response);
+      if (response.statusCode == 200) return body;
+      // Also 404 inside, but a wrong bucket must not read as "nothing
+      // published yet".
+      if (body.toLowerCase().contains('bucket not found')) {
+        throw PublishException(
+          'The bucket "$bucket" was not found'
+          '${signedIn ? '' : ' through its public URL'}: it is missing, '
+          'misspelled${signedIn ? '' : '\nor not public'}. Check --bucket or '
+          '`bucket:` under `supabase_app_distribution:` in\npubspec.yaml, '
+          'or run `dart run supabase_app_distribution init`.',
+        );
+      }
+      if (_status(response.statusCode, body) == 404) return null;
+      throw PublishException(
+        'Could not read $uri (HTTP ${response.statusCode}).\n${cut(body)}',
+      );
+    },
+  );
 
   /// Uploads the APK [file] to [path], failing if it exists.
   ///
@@ -342,7 +341,10 @@ class Storage {
           expected: size,
         );
         if (problem != null) {
-          throw PublishException('$problem\n${publicUrl(path)}\n${cut(body)}');
+          throw PublishException(
+            '$problem\n${signedIn ? authenticatedUrl(path) : publicUrl(path)}'
+            '\n${cut(body)}',
+          );
         }
       });
 
@@ -394,10 +396,8 @@ class Storage {
   }
 
   /// Copies the object [from] of this bucket to [to] in the bucket
-  /// [toBucket], on the server: the bytes stay the same.
-  ///
-  /// An object already at [to], left by an earlier copy that stopped before
-  /// its end, is kept: the caller checks its size.
+  /// [toBucket], on the server: the bytes stay the same. Fails when [to]
+  /// exists, as the publisher may not overwrite an APK.
   Future<void> copy(String from, String toBucket, String to) =>
       _net('copying $from', () async {
         final response = await _open(
@@ -414,11 +414,7 @@ class Storage {
           ),
         );
         final body = await _read(response);
-        if (response.statusCode < 300 ||
-            _status(response.statusCode, body) == 409 ||
-            body.toLowerCase().contains('already exists')) {
-          return;
-        }
+        if (response.statusCode < 300) return;
         throw PublishException(
           explainHttpError(response.statusCode, body, 0, toBucket),
         );

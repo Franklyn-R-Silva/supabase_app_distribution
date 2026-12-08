@@ -223,6 +223,10 @@ download, too short to pass around. This keeps the channel out of public
 reach, not out of its testers' hands: a tester can still share the APK, or a
 longer-lived link they sign themselves through the API.
 
+After upgrading, or renaming the bucket, `init` adds this file again as long
+as `private_channels: true` is set. After a rename, delete or empty the old
+`<old>_private` bucket: the policies now cover the new one only.
+
 The Security Advisor may list `app_distribution_testers` as readable by
 signed-in users (lint 0027, when `pg_graphql` is on). This is expected: each
 user reads only their own rows.

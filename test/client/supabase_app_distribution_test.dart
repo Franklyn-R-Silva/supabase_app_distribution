@@ -775,8 +775,26 @@ void main() {
               'com.example.app/1.1.0/9/app-release.apk {"expiresIn":60}',
         ]);
 
-        // A tester removed since: no link, no download.
+        // A connection cut short: the error never shows the signed URL.
         File('${cache.path}/supabase_app_distribution.apk').deleteSync();
+        await expectLater(
+          http.runWithClient(
+            () => distribution.download(private),
+            () => MockClient(
+              (request) =>
+                  throw http.ClientException('Connection reset', request.url),
+            ),
+          ),
+          throwsA(
+            isA<UpdateException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('Connection reset'), isNot(contains('token='))),
+            ),
+          ),
+        );
+
+        // A tester removed since: no link, no download.
         await expectLater(
           http.runWithClient(
             () => tester(

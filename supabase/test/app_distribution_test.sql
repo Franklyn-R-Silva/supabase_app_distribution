@@ -804,6 +804,7 @@ begin
   select test.private(), n
     from unnest(array['beta/com.example.app/latest.json', 'beta/com.example.app/1.0.0/5/app-release.apk',
                       'alpha/com.example.app/latest.json', 'loose.json']) n;
+  insert into storage.objects (bucket_id, name) values (test.bucket(), 'beta/x');
 end
 $$;
 
@@ -814,6 +815,8 @@ begin
   assert (select array_agg(channel) from public.app_distribution_testers) = array['beta'], 'bob reads his own row only';
   assert test.private_names() = array['beta/com.example.app/1.0.0/5/app-release.apk', 'beta/com.example.app/latest.json'],
          'bob reads beta, not alpha or the bucket''s root';
+  assert test.rows(format($q$select from storage.objects where bucket_id = %L and name = 'beta/x'$q$, test.bucket())) = 0,
+         'nor a beta/ folder of another bucket';
   perform test.expect_error(format($q$select test.upsert(%L, 'beta/com.example.app/latest.json')$q$, test.private()), '42501');
   assert not test.private_writable(), 'bob writes nothing in the private bucket';
   perform test.expect_error(format($q$select test.upsert(%L, 'com.example.app/latest.json')$q$, test.bucket()), '42501');

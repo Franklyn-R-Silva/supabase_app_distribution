@@ -708,7 +708,8 @@ class SupabaseAppDistribution {
       throw UpdateException(
         UpdateFailure.network,
         'The download did not finish. Try again with a better connection. '
-        '($e)',
+        // Not the URL a ClientException names: a signed one is a credential.
+        '(${e is http.ClientException ? e.message : e})',
       );
     } finally {
       client.close();
