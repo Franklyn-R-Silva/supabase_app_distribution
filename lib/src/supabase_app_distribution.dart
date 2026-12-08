@@ -100,6 +100,11 @@ class SupabaseAppDistribution {
   /// The published release when it is newer than the installed build, else
   /// `null` (also outside Android and when nothing is published yet).
   ///
+  /// A staged rollout (`candidate.json`) above `latest.json` is offered
+  /// instead when this install is in its group
+  /// ([ReleaseManifest.isInRollout], by a random id the app keeps in its
+  /// private files).
+  ///
   /// When the check fails but the last manifest read is required for the
   /// installed build ([ReleaseManifest.isRequiredFor]), that one is returned
   /// instead, so a forced update holds offline too.
@@ -119,9 +124,15 @@ class SupabaseAppDistribution {
       ).rename(saved.path),
     );
 
+    final latest = _latest(info);
+    // Asked at the same time, and given less time: a slow candidate.json must
+    // not hold up the check, the required screen included.
+    final pending = _latest(info, StorageLayout.candidate)
+        .timeout(const Duration(seconds: 10))
+        .then<ReleaseManifest?>((m) => m, onError: (_) => null);
     final ReleaseManifest? release;
     try {
-      release = await _latest(info);
+      release = await latest;
     } on UpdateException {
       final last = await _read(saved);
       if (last != null && last.isRequiredFor(installed)) {
@@ -133,23 +144,25 @@ class SupabaseAppDistribution {
       // A required release withdrawn by deleting latest.json must not keep
       // blocking the app offline.
       await _quietly(saved.delete);
-      return null;
+    } else {
+      // Mirrors the latest manifest, never the candidate: the publisher never
+      // lowers minSupportedBuild, so this never loosens a forced update.
+      final text = release.encode();
+      // Only when it changed, not on every resume; and through a copy renamed
+      // over it, so a kill or a full disk mid-write never leaves it empty.
+      if ((await _read(saved))?.encode() != text) {
+        await _quietly(() async {
+          final copy = File('${saved.path}.tmp');
+          await copy.writeAsString(text, flush: true);
+          await copy.rename(saved.path);
+        });
+      }
     }
-
-    // Mirrors the latest manifest: the publisher never lowers
-    // minSupportedBuild, so this never loosens a forced update.
-    final text = release.encode();
-    // Only when it changed, not on every resume; and through a copy renamed
-    // over it, so a kill or a full disk mid-write never leaves it empty.
-    if ((await _read(saved))?.encode() != text) {
-      await _quietly(() async {
-        final copy = File('${saved.path}.tmp');
-        await copy.writeAsString(text, flush: true);
-        await copy.rename(saved.path);
-      });
-    }
+    final offer =
+        await _candidate(info, pending, above: release?.build ?? 0) ?? release;
+    if (offer == null) return null;
     // The device's own APK, so the size shown is the one it downloads.
-    if (release.build > installed) return _forDevice(release, info);
+    if (offer.build > installed) return _forDevice(offer, info);
     // Up to date: the APK of the update just installed, and any download cut
     // short, are dead weight.
     final apk = _apk(info);
@@ -164,9 +177,54 @@ class SupabaseAppDistribution {
     return null;
   }
 
+  // The staged rollout [pending] (candidate.json, null on any failure) when
+  // it is above [above] and this install is in its group, else null: a
+  // broken candidate must never hold back the release every device gets.
+  Future<ReleaseManifest?> _candidate(
+    Map<String, Object?> info,
+    Future<ReleaseManifest?> pending, {
+    required int above,
+  }) async {
+    try {
+      final candidate = await pending;
+      if (candidate == null || candidate.build <= above) return null;
+      return candidate.isInRollout(await _installId(info)) ? candidate : null;
+    } on Exception {
+      return null; // The install id could not be kept.
+    }
+  }
+
+  // 128 random bits, written once. In noBackupDir, which Android leaves out
+  // of backups: a phone restored from one must not share the old one's id.
+  // shortcut: two isolates creating it at the same moment may each use their
+  // own for that one check; lock it if a later feature needs it exact.
+  static Future<String> _installId(Map<String, Object?> info) async {
+    final file = File(
+      '${info['noBackupDir']}/supabase_app_distribution_install_id',
+    );
+    try {
+      final id = await file.readAsString();
+      if (RegExp(r'^[0-9a-f]{32}$').hasMatch(id)) return id;
+    } on FileSystemException {
+      // None yet.
+    }
+    final random = Random.secure();
+    final id = [
+      for (var i = 0; i < 16; i++)
+        random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ].join();
+    // Not quietly: an id that cannot be kept would move the device in and out
+    // of the group on every check.
+    await file.writeAsString(id, flush: true);
+    return id;
+  }
+
   // `null` while nothing is published.
-  Future<ReleaseManifest?> _latest(Map<String, Object?> info) async {
-    final path = StorageLayout.latest(folder ?? info['packageName']! as String);
+  Future<ReleaseManifest?> _latest(
+    Map<String, Object?> info, [
+    String Function(String folder) pointer = StorageLayout.latest,
+  ]) async {
+    final path = pointer(folder ?? info['packageName']! as String);
     final url = Uri.parse(client.storage.from(bucket).getPublicUrl(path));
 
     final http.Response response;

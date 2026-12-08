@@ -32,6 +32,10 @@ class FakeSupabase {
   final stale = <String, List<int>>{};
   bool publisher = true;
 
+  /// Runs once, right after the first signed-in read of its key: another
+  /// publish moving a pointer while a command runs.
+  final afterFirstRead = <String, void Function()>{};
+
   /// A path that answers 200 with an HTML page, as a proxy may.
   String? proxied;
   final _uploads =
@@ -105,7 +109,9 @@ class FakeSupabase {
         res.add(data);
         return res.close();
       case 'GET' when path.startsWith('${object}authenticated/') && authorized:
-        final data = objects[path.substring('${object}authenticated/'.length)];
+        final key = path.substring('${object}authenticated/'.length);
+        final data = objects[key];
+        afterFirstRead.remove(key)?.call();
         return data == null
             ? reply(400, notFound)
             : reply(200, utf8.decode(data));
@@ -1308,6 +1314,31 @@ supabase_app_distribution:
       ]);
     });
 
+    test('also keeps the build of a staged rollout', () async {
+      pubspec();
+      for (var b = 9; b <= 12; b++) {
+        addBuild('1.0.0', b);
+      }
+      // Rolled back to 9, with 10 rolling out to some devices.
+      publish(
+        const ReleaseManifest(semver: '1.0.0', build: 9, url: 'u', sha256: 's'),
+      );
+      fake.objects['$base/candidate.json'] = utf8.encode(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 10,
+          url: 'u',
+          sha256: 's',
+          rolloutPercent: 10,
+        ).encode(),
+      );
+      expect(await run(['prune', '--keep', '1', '--yes']), 0, reason: '$err');
+      expect(fake.deletes, [
+        ['$folder/1.0.0/11/app-release.apk', '$folder/1.0.0/11/release.json'],
+      ]);
+      expect(out.toString(), contains('keep    1.0.0/10  (candidate.json)'));
+    });
+
     test('an incomplete delete fails prune, and only warns after a '
         'publish', () async {
       pubspec();
@@ -1361,6 +1392,223 @@ supabase_app_distribution:
         ),
         hasLength(1),
       );
+    });
+  });
+
+  group('staged rollout', () {
+    const base = 'downloads_app/$folder';
+    const latestKey = '$base/latest.json';
+    const candidateKey = '$base/candidate.json';
+
+    setUp(() {
+      publish(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 2,
+          url: 'u',
+          sha256: 's',
+          minSupportedBuild: 1,
+          signingCertSha256: keyA,
+        ),
+      );
+      pubspec('name: shop\nversion: 1.1.0+3\n');
+    });
+
+    test('apps that read only latest.json, as 0.1.x does, see nothing move '
+        'until promote', () async {
+      final before = fake.objects[latestKey];
+      expect(await run(['--rollout', '10', '--notes', 'x']), 0, reason: '$err');
+      final candidate = fake.manifest(candidateKey);
+      expect(candidate.version, '1.1.0+3');
+      expect(candidate.rolloutPercent, 10);
+      expect(candidate.minSupportedBuild, 1);
+      final release = fake.manifest('$base/1.1.0/3/release.json');
+      expect(release.rolloutPercent, isNull);
+      expect(fake.objects[latestKey], before);
+      expect(out.toString(), contains('Published 1.1.0+3 to 10% of devices.'));
+
+      expect(await run(['rollout', '50']), 0, reason: '$err');
+      expect(fake.manifest(candidateKey).rolloutPercent, 50);
+      expect(fake.objects[latestKey], before);
+      // Only up: halt is the way back.
+      expect(await run(['rollout', '30']), 1);
+      expect(err.toString(), contains('A rollout only goes up'));
+      expect(await run(['rollout', '50']), 0, reason: '$err');
+      expect(out.toString(), contains('Already at 50%'));
+      expect(fake.manifest(candidateKey).rolloutPercent, 50);
+      expect(fake.objects[latestKey], before);
+
+      expect(await run(['promote']), 0, reason: '$err');
+      expect(fake.manifest(latestKey).toJson(), release.toJson());
+      expect(fake.objects.containsKey(candidateKey), isFalse);
+    });
+
+    test('rollout 100 promotes, keeping a forced update latest.json gained '
+        'since', () async {
+      expect(await run(['--rollout', '10', '--notes', 'x']), 0, reason: '$err');
+      // Raised by hand in Supabase Studio meanwhile.
+      publish(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 2,
+          url: 'u',
+          sha256: 's',
+          minSupportedBuild: 2,
+          signingCertSha256: keyA,
+        ),
+      );
+      expect(await run(['rollout', '100']), 0, reason: '$err');
+      final latest = fake.manifest(latestKey);
+      expect(latest.version, '1.1.0+3');
+      expect(latest.minSupportedBuild, 2);
+      expect(latest.rolloutPercent, isNull);
+      expect(fake.objects.containsKey(candidateKey), isFalse);
+    });
+
+    test('--dry-run changes nothing for --rollout, rollout, promote and '
+        'halt', () async {
+      expect(await run(['--rollout', '10', '--notes', 'x']), 0, reason: '$err');
+      final before = {
+        for (final MapEntry(:key, :value) in fake.objects.entries)
+          key: [...value],
+      };
+      for (final args in [
+        ['--rollout', '20', '--dry-run', '--notes', 'x'],
+        ['--dry-run', '--notes', 'x'],
+        ['rollout', '50', '--dry-run'],
+        ['promote', '--dry-run'],
+        ['halt', '--dry-run'],
+      ]) {
+        expect(await run(args), 0, reason: '$args $err');
+      }
+      expect(fake.objects, before);
+      expect(builds, hasLength(1));
+      expect(
+        out.toString(),
+        allOf(
+          contains('replaces the staged rollout of 1.1.0+3 (at 10%)'),
+          contains('$folder/candidate.json (plus "rolloutPercent": 20):'),
+          contains('Would then delete candidate.json.'),
+          contains('would raise it to 50%'),
+          contains('would point latest.json at 1.1.0+3'),
+          contains('would delete candidate.json'),
+        ),
+      );
+    });
+
+    test('halt deletes candidate.json and nothing else; without one, the '
+        'commands say so', () async {
+      for (final command in ['halt', 'promote']) {
+        expect(await run([command]), 1);
+        expect(err.toString(), contains('No staged rollout'));
+      }
+      expect(await run(['--rollout', '10', '--notes', 'x']), 0, reason: '$err');
+      final before = fake.objects[latestKey];
+      expect(await run(['halt']), 0, reason: '$err');
+      expect(out.toString(), contains('Halted.'));
+      expect(fake.objects.containsKey(candidateKey), isFalse);
+      expect(fake.objects[latestKey], before);
+      expect(fake.objects.containsKey('$base/1.1.0/3/release.json'), isTrue);
+      expect(await run(['rollout', '50']), 1);
+
+      // Broken by a hand edit: deleted all the same.
+      fake.objects[candidateKey] = utf8.encode('{"build": ');
+      expect(await run(['halt']), 0, reason: '$err');
+      expect(fake.objects.containsKey(candidateKey), isFalse);
+    });
+
+    test('rollout and promote write nothing when a pointer moved while they '
+        'ran', () async {
+      expect(await run(['--rollout', '10', '--notes', 'x']), 0, reason: '$err');
+      ReleaseManifest at(int percent) {
+        final json = fake.manifest(candidateKey).toJson();
+        return ReleaseManifest.fromJson({...json, 'rolloutPercent': percent});
+      }
+
+      // Another `rollout 60` lands between the read and the write.
+      fake.afterFirstRead[candidateKey] = () {
+        fake.objects[candidateKey] = utf8.encode(at(60).encode());
+      };
+      expect(await run(['rollout', '50']), 1);
+      expect(err.toString(), contains('changed while this ran'));
+      expect(fake.manifest(candidateKey).rolloutPercent, 60);
+
+      // CI publishes a forced 4 while a laptop promotes 3.
+      final forced = ReleaseManifest.fromJson({
+        ...fake.manifest('$base/1.1.0/3/release.json').toJson(),
+        'build': 4,
+        'minSupportedBuild': 4,
+      });
+      fake.afterFirstRead[latestKey] = () {
+        fake.objects[latestKey] = utf8.encode(forced.encode());
+      };
+      expect(await run(['promote']), 1);
+      expect(fake.manifest(latestKey).toJson(), forced.toJson());
+      expect(fake.objects.containsKey(candidateKey), isTrue);
+    });
+
+    test('a new publish replaces a live rollout, or ends it, and says '
+        'so', () async {
+      expect(await run(['--rollout', '10', '--notes', 'x']), 0, reason: '$err');
+      expect(await run(['--rollout', '20', '--notes', 'x']), 0, reason: '$err');
+      expect(
+        out.toString(),
+        contains('replaces the staged rollout of 1.1.0+3 (at 10%)'),
+      );
+      expect(fake.manifest(candidateKey).version, '1.1.0+4');
+      expect(fake.manifest(candidateKey).rolloutPercent, 20);
+
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+      expect(out.toString(), contains('ends the staged rollout of 1.1.0+4'));
+      expect(fake.manifest(latestKey).version, '1.1.0+5');
+      expect(fake.objects.containsKey(candidateKey), isFalse);
+    });
+
+    test('refuses a rollout of a required update, a percentage out of range '
+        'and a candidate not above latest.json', () async {
+      for (final args in [
+        ['--rollout', '10', '--mandatory'],
+        ['--rollout', '10', '--min-build', '2'],
+      ]) {
+        expect(await run([...args, '--notes', 'x']), 64);
+        expect(err.toString(), contains('has to reach every device'));
+      }
+      for (final args in [
+        ['--rollout', '100', '--notes', 'x'],
+        ['--rollout', '0', '--notes', 'x'],
+        ['rollout', '101'],
+        ['rollout', '0'],
+      ]) {
+        expect(await run(args), 1, reason: '$args');
+      }
+      // --no-build cannot raise the build, so 2 stays 2: refused.
+      pubspec('name: shop\nversion: 1.1.0+2\n');
+      File('${app.path}/$defaultApkPath')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync([1]);
+      expect(await run(['--rollout', '10', '--no-build', '--notes', 'x']), 1);
+      expect(builds, isEmpty);
+      expect(fake.objects.containsKey(candidateKey), isFalse);
+
+      // A candidate a later publish passed (one it could not delete).
+      fake.objects[candidateKey] = utf8.encode(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 2,
+          url: 'u',
+          sha256: 's',
+          rolloutPercent: 10,
+        ).encode(),
+      );
+      final before = fake.objects[latestKey];
+      for (final command in [
+        ['rollout', '50'],
+        ['promote'],
+      ]) {
+        expect(await run(command), 1);
+        expect(err.toString(), contains('is not above latest.json'));
+      }
+      expect(fake.objects[latestKey], before);
     });
   });
 

@@ -1,9 +1,12 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' as crypto;
+
 /// Where a release lives in Supabase Storage.
 ///
 /// ```text
 /// downloads_app/<folder>/latest.json                       <- the pointer apps read
+/// downloads_app/<folder>/candidate.json                    <- a staged rollout, if any
 /// downloads_app/<folder>/<semver>/<build>/release.json     <- history, same content
 /// downloads_app/<folder>/<semver>/<build>/app-release.apk
 /// downloads_app/<folder>/<semver>/<build>/app-<abi>-release.apk <- --split-per-abi
@@ -23,6 +26,11 @@ abstract final class StorageLayout {
 
   /// The fixed address apps poll, overwritten on every publish.
   static String latest(String folder) => '$folder/latest.json';
+
+  /// The staged rollout: a newer release that only the share of devices in
+  /// its [ReleaseManifest.rolloutPercent] gets, until it is promoted to
+  /// [latest]. Apps on 0.1.x never read it.
+  static String candidate(String folder) => '$folder/candidate.json';
 
   /// The manifest kept next to each build's APK.
   static String release(String folder, String semver, int build) =>
@@ -51,6 +59,7 @@ class ReleaseManifest {
     this.minSupportedBuild,
     this.signingCertSha256,
     this.apks = const {},
+    this.rolloutPercent,
   });
 
   // The fields without which the manifest is useless.
@@ -105,6 +114,7 @@ class ReleaseManifest {
                 sizeBytes: _int(apk['sizeBytes']) ?? 0,
               ),
       },
+      rolloutPercent: _int(json['rolloutPercent']),
     );
   }
 
@@ -154,6 +164,11 @@ class ReleaseManifest {
   /// `checkForUpdate()` returns, they are the device's own.
   final Map<String, ({String url, String sha256, int sizeBytes})> apks;
 
+  /// The share of devices, in percent, that get this release while it is a
+  /// staged rollout (`candidate.json`); `null` in `latest.json` and
+  /// `release.json`, which every device gets.
+  final int? rolloutPercent;
+
   /// `semver+build`, as in pubspec.yaml.
   String get version => '$semver+$build';
 
@@ -162,6 +177,21 @@ class ReleaseManifest {
       installedBuild < build &&
       minSupportedBuild != null &&
       installedBuild < minSupportedBuild!;
+
+  /// Whether the install [installId] is among the [rolloutPercent] % of
+  /// devices this staged rollout goes to; `false` without a
+  /// [rolloutPercent].
+  ///
+  /// The SHA-256 of `<installId>:<build>`, read as one big-endian number,
+  /// modulo 100, must be below [rolloutPercent]. So a device always gets the
+  /// same answer for a release, raising the percentage only adds devices,
+  /// and each release picks another group to go first.
+  bool isInRollout(String installId) {
+    final percent = rolloutPercent;
+    if (percent == null) return false;
+    final digest = crypto.sha256.convert(utf8.encode('$installId:$build'));
+    return digest.bytes.fold(0, (n, byte) => (n * 256 + byte) % 100) < percent;
+  }
 
   /// The JSON object written to Storage.
   Map<String, Object?> toJson() => {
@@ -184,6 +214,7 @@ class ReleaseManifest {
             'sizeBytes': value.sizeBytes,
           },
       },
+    if (rolloutPercent != null) 'rolloutPercent': rolloutPercent,
   };
 
   /// The file content: indented JSON ending in a newline.

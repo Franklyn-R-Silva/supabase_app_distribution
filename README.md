@@ -8,6 +8,7 @@
   <a href="https://pub.dev/packages/supabase_app_distribution/score"><img src="https://img.shields.io/pub/likes/supabase_app_distribution" alt="likes"></a>
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.44.0-blue" alt="Flutter SDK"></a>
   <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml"><img src="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/Franklyn-R-Silva/supabase_app_distribution"><img src="https://api.scorecard.dev/projects/github.com/Franklyn-R-Silva/supabase_app_distribution/badge" alt="OpenSSF Scorecard"></a>
   <a href="https://www.bestpractices.dev/projects/17700"><img src="https://www.bestpractices.dev/projects/17700/badge" alt="OpenSSF Best Practices"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
 </p>
@@ -208,6 +209,7 @@ Studio.
 
 ```text
 <bucket>/<folder>/latest.json                       <- the pointer apps read
+<bucket>/<folder>/candidate.json                    <- a staged rollout, if any
 <bucket>/<folder>/<semver>/<build>/release.json     <- history, same content
 <bucket>/<folder>/<semver>/<build>/app-release.apk
 <bucket>/<folder>/<semver>/<build>/app-<abi>-release.apk   <- with --split-per-abi
@@ -242,8 +244,8 @@ Studio.
   removes it together with them.
 
 Each build has its own folder and a build number above every folder in the
-bucket, and only `latest.json` is uploaded with overwrite: a build's APK or
-`release.json` is never replaced, not even by a new build of the same semver
+bucket, and only the pointers, `latest.json` and `candidate.json`, are
+uploaded with overwrite: a build's APK or `release.json` is never replaced, not even by a new build of the same semver
 or after a rollback. Only `semver`, `build`, `url` and `sha256` are required.
 A hand edit in Supabase Studio is read leniently: `"12"` is accepted as build
 12.
@@ -254,7 +256,10 @@ A hand edit in Supabase Studio is read leniently: `"12"` is accepted as build
   `UpdateGate` shows the app as it is.
 - **Android refuses downgrades.** The build number only grows. To roll back,
   publish the previous code with a higher build number; until then, devices
-  that installed the bad build keep it.
+  that installed the bad build keep it. A
+  [staged rollout](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md#staged-rollouts)
+  (`--rollout 10`) gives a release to a share of the devices first, to raise,
+  promote or halt.
 - **The same signing key, always.** Android does not replace an app signed
   with another key. The publisher refuses such an APK unless you pass
   `--allow-new-signing-key`; after that, every user has to uninstall and

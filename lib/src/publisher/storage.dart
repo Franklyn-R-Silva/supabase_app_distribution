@@ -567,9 +567,10 @@ String explainHttpError(
 }) {
   final mb = (size / 1024 / 1024).toStringAsFixed(1);
   final real = _status(status, body);
-  // Only latest.json is uploaded with upsert, and the build number is above
-  // every build folder listed: a build's file that exists is a race. TUS may
-  // answer "400 Asset Already Exists", with no 409 inside.
+  // Only the pointers, latest.json and candidate.json, are uploaded with
+  // upsert, and the build number is above every build folder listed: a
+  // build's file that exists is a race. TUS may answer "400 Asset Already
+  // Exists", with no 409 inside.
   if (upload &&
       (real == 409 || body.toLowerCase().contains('already exists'))) {
     return 'HTTP $real: the file already exists, and a published build is '

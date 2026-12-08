@@ -105,7 +105,8 @@ $$;
 
 -- Publishers only. The bucket being public covers reads by URL; listing,
 -- overwriting and deleting go through storage.objects, and an upsert (how
--- latest.json is replaced on every publish) needs select, insert and update.
+-- latest.json and candidate.json are replaced) needs select, insert and
+-- update.
 -- Each check is wrapped in a select so Postgres runs it once per statement,
 -- not once per row.
 drop policy if exists "app_distribution: publishers list" on storage.objects;
@@ -141,15 +142,18 @@ create policy "app_distribution: only publishers upload"
   on storage.objects as restrictive for insert to authenticated
   with check (bucket_id <> (select public.app_distribution_bucket()) or (select public.app_distribution_is_publisher()));
 
--- And latest.json only: a published APK or release.json is never replaced,
--- even by a publisher that upserts every file.
+-- And the pointers only, latest.json and a staged rollout's candidate.json: a
+-- published APK or release.json is never replaced, even by a publisher that
+-- upserts every file.
 drop policy if exists "app_distribution: only publishers overwrite" on storage.objects;
 create policy "app_distribution: only publishers overwrite"
   on storage.objects as restrictive for update to authenticated
   using (bucket_id <> (select public.app_distribution_bucket())
-         or ((select public.app_distribution_is_publisher()) and storage.filename(name) = 'latest.json'))
+         or ((select public.app_distribution_is_publisher())
+             and storage.filename(name) in ('latest.json', 'candidate.json')))
   with check (bucket_id <> (select public.app_distribution_bucket())
-              or ((select public.app_distribution_is_publisher()) and storage.filename(name) = 'latest.json'));
+              or ((select public.app_distribution_is_publisher())
+                  and storage.filename(name) in ('latest.json', 'candidate.json')));
 
 drop policy if exists "app_distribution: only publishers delete" on storage.objects;
 create policy "app_distribution: only publishers delete"
