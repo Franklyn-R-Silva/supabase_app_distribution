@@ -237,10 +237,12 @@ Studio.
   top-level fields, which are the `arm64-v8a` APK's. A hand edit changes or
   removes it together with them.
 
-Each build has its own folder, so nothing published is ever overwritten,
-not even by a new build of the same semver. Only `semver`, `build`, `url` and
-`sha256` are required. A hand edit in
-Supabase Studio is read leniently: `"12"` is accepted as build 12.
+Each build has its own folder and a build number above every folder in the
+bucket, and only `latest.json` is uploaded with overwrite: a build's APK or
+`release.json` is never replaced, not even by a new build of the same semver
+or after a rollback. Only `semver`, `build`, `url` and `sha256` are required.
+A hand edit in Supabase Studio is read leniently: `"12"` is accepted as build
+12.
 
 ## Limits
 

@@ -60,9 +60,10 @@ In this order, and each step stops the publish when it fails:
 
 1. Reads `latest.json` of the app's folder through its public URL, the same
    address the app polls (none yet means this is the first release).
-2. Settles the version (see below) and finds the release notes.
-3. Signs in and checks the publisher rights, so a missing grant fails before
+2. Signs in and checks the publisher rights, so a missing grant fails before
    the build, not halfway through the upload.
+3. Lists the app's build folders, settles the version (see below) and finds
+   the release notes.
 4. Writes the new build number to `pubspec.yaml` if it changed, and builds:
    `flutter build apk --release`, or your `build_command`.
 5. Checks the APK with `aapt2`: its versionCode must be the build being
@@ -71,8 +72,9 @@ In this order, and each step stops the publish when it fails:
 6. Uploads `<folder>/<semver>/<build>/app-release.apk` (in 6 MB resumable
    chunks above 6 MB), or one `app-<abi>-release.apk` per ABI with
    `--split-per-abi`, and reads it back through its public URL to confirm the
-   size. Each build gets its own folder, so a published APK is never
-   overwritten.
+   size. Each build gets its own folder, and only `latest.json` is uploaded
+   with overwrite: if a build's file is already there, Storage refuses it and
+   the publish stops, so a published APK is never replaced.
 7. Uploads `<folder>/<semver>/<build>/release.json`, then
    `<folder>/latest.json`: the same manifest, the pointer last, so devices
    never see a release whose APK is not there.
@@ -221,6 +223,13 @@ never the semver: as text, `1.9.0` comes after `1.10.0`.
 - If the local build number is not above the published one, the publisher sets
   it to the published build + 1 in `pubspec.yaml` (only that line changes) and
   says so. Commit the change.
+- "The published one" is the highest `<semver>/<build>/` folder in the bucket,
+  or the build of `latest.json` if that is higher: not only the one
+  `latest.json` points at. So the next build goes above a rolled-back build,
+  above the builds of a deleted `latest.json`, and above a publish that
+  stopped after uploading. Listing the bucket needs the publisher's
+  credentials: a `--dry-run` with only `SUPABASE_URL` goes by `latest.json`
+  alone, and may show a lower number than the real run takes.
 - The semver is yours to edit. A new build of the same semver gets a folder of
   its own; nothing already published is replaced.
 - With `--no-build` or `--apk` the APK already carries its version, so a stale
@@ -328,19 +337,30 @@ edit `latest.json` in Supabase Studio.
 The settings come from environment variables, so a job needs no `.env`:
 
 ```yaml
-- uses: subosito/flutter-action@v2
-  with:
-    channel: stable
-- run: flutter pub get
-- run: dart run supabase_app_distribution --notes "$NOTES"
-  env:
-    # Through the environment, never `${{ }}` inside `run:`: a generated
-    # release body carries other people's PR titles, which the shell would run.
-    NOTES: ${{ github.event.release.body }}
-    SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-    SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-    SUPABASE_PUBLISHER_EMAIL: ${{ secrets.SUPABASE_PUBLISHER_EMAIL }}
-    SUPABASE_PUBLISHER_PASSWORD: ${{ secrets.SUPABASE_PUBLISHER_PASSWORD }}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # One publish at a time: two at once would pick the same build number,
+    # and the second would stop with HTTP 409.
+    concurrency:
+      group: supabase-app-distribution
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: dart run supabase_app_distribution --notes "$NOTES"
+        env:
+          # Through the environment, never `${{ }}` inside `run:`: a generated
+          # release body carries other people's PR titles, which the shell
+          # would run.
+          NOTES: ${{ github.event.release.body }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_PUBLISHER_EMAIL: ${{ secrets.SUPABASE_PUBLISHER_EMAIL }}
+          SUPABASE_PUBLISHER_PASSWORD: ${{ secrets.SUPABASE_PUBLISHER_PASSWORD }}
 ```
 
 The job must sign with your release keystore (restore it from a secret in the
@@ -363,8 +383,10 @@ dart run supabase_app_distribution prune --keep 3 --yes      # no question, for 
 
 - It keeps the newest `n` builds by build number, and always the build
   `latest.json` points at, even when a rollback left it older than those.
-  Without a readable `latest.json` (deleted, invalid, or a bucket that is no
-  longer public) it deletes nothing.
+  It reads `latest.json` from the bucket with the publisher's credentials,
+  not through the public URL, whose CDN may serve the one before a rollback
+  for up to 60 s. Without a readable `latest.json` (deleted or invalid) it
+  deletes nothing.
 - Every other `<semver>/<build>/` folder goes whole: its APKs and its
   `release.json` in one request. Folders with other names, `latest.json` and
   the folders of other apps are never touched.
@@ -392,6 +414,11 @@ top-level fields would leave apps reading `apks` on the newer build. To undo a
 bad release for everyone, publish the fix (or the old code) as a new, higher
 build.
 
+The next publish goes above the rolled-back build, whatever `pubspec.yaml`
+says: with `latest.json` back on 12 and the bad 13 still in the bucket, it
+publishes 14, so the devices that installed 13 get the fix too. The bad
+build's folder is never overwritten; `prune` deletes it once it is old enough.
+
 ## When something fails
 
 - **HTTP 413**: the file hit a size limit: the bucket's file size limit, the
@@ -409,7 +436,18 @@ build.
   publisher never turns verification off, since the credentials travel on that
   connection.
 - **"not a valid manifest"**: `latest.json` was edited by hand into something
-  the apps cannot read either. Fix or delete it in Supabase Studio.
+  the apps cannot read either. In Supabase Studio, replace it with the last
+  good `<semver>/<build>/release.json`. Deleting it instead would publish the
+  next release without the published `minSupportedBuild` and signing key.
+- **HTTP 409, "the file already exists"**: another publish of the same build
+  is running, and a build's files are never overwritten. Nothing moved
+  `latest.json`; run again once the other publish ends. In CI, the
+  `concurrency:` group of [In CI](#in-ci) prevents it.
+- **A publish that stopped halfway** (network, a cancelled job) after
+  uploading the APK but before moving `latest.json`: devices stay on the
+  previous release. Run it again: its build folder counts, so the new run
+  takes the next build number instead of overwriting it. `prune` deletes the
+  partial folder later.
 
 Secrets are never printed: errors name the `.env` keys they found, not their
 values.

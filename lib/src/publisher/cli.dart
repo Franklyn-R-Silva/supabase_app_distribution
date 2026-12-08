@@ -244,8 +244,14 @@ class Publisher {
     _checkName(folder, 'folder', allowSlash: true);
     final url = _url(app.settings, app.dotEnvKeys);
     // Credentials are checked before the build: finding them missing after
-    // minutes of Gradle wastes the build. A dry run needs none.
-    final auth = dryRun ? null : chooseAuth(app.settings, app.dotEnvKeys);
+    // minutes of Gradle wastes the build. A dry run needs none, but uses them
+    // when set: only a publisher can list the builds the number goes above.
+    AuthMode? auth;
+    try {
+      auth = chooseAuth(app.settings, app.dotEnvKeys);
+    } on PublishException {
+      if (!dryRun) rethrow;
+    }
     final local = readPubspecVersion(app.pubspec);
     final minBuild = _positiveInt(options['--min-build'], '--min-build');
     final pruneKeep = _positiveInt(app.config['prune_keep'], 'prune_keep');
@@ -261,26 +267,34 @@ class Publisher {
     try {
       final published = await _published(storage, folder);
       final semver = local.semver;
+      if (auth != null) await _signIn(storage, auth, app.settings);
+
+      // Every build folder counts, not only the one latest.json names: after
+      // a rollback, a deleted latest.json or a publish that stopped after
+      // uploading, a higher one holds files devices may have installed.
+      final newest = auth == null
+          ? null
+          : (await _builds(storage, folder)).firstOrNull;
+      final floor = newest != null && newest.build > (published?.build ?? 0)
+          ? (build: newest.build, version: newest.path.replaceFirst('/', '+'))
+          : (build: published?.build, version: published?.version);
 
       // The version is settled before the build, so the APK carries it.
-      final buildNumber = nextBuild(
-        local: local.build,
-        published: published?.build,
-      );
+      final buildNumber = nextBuild(local: local.build, published: floor.build);
       if (buildNumber != local.build) {
         if (!building) {
           throw PublishException(
             explainStaleBuild(
               local: local.build,
-              published: published?.build,
-              publishedVersion: published?.version,
+              published: floor.build,
+              publishedVersion: floor.version,
             )!,
           );
         }
         out.writeln(
           'Build number: $buildNumber (pubspec.yaml has '
           '${local.build ?? 'none'}, the published one is '
-          '${published?.build ?? 'none'}).',
+          '${floor.build ?? 'none'}).',
         );
       }
       // Also before the build: notes are what the update screen shows.
@@ -305,8 +319,6 @@ class Publisher {
           'release never lowers a forced update.',
         );
       }
-
-      if (auth != null) await _signIn(storage, auth, app.settings);
 
       // By ABI; the single APK has none.
       final Map<String?, String> apkPaths = split
@@ -496,6 +508,7 @@ class Publisher {
         StorageLayout.latest(folder),
         json,
         'application/json',
+        overwrite: true,
       );
       out
         ..writeln('Published ${manifest.version}.')
@@ -549,8 +562,8 @@ class Publisher {
     } on FormatException catch (e) {
       throw PublishException(
         '${storage.publicUrl(path)} is not a valid manifest (${e.message})\n'
-        'Installed apps cannot read it either. Fix or delete it in Supabase '
-        'Studio and run again.',
+        'Installed apps cannot read it either. In Supabase Studio, replace it '
+        'with the last good\n<semver>/<build>/release.json, and run again.',
       );
     }
   }
@@ -779,6 +792,29 @@ class Publisher {
     }
   }
 
+  /// The `<semver>/<build>/` folders of [folder] in the bucket, the newest
+  /// build first.
+  Future<List<({String path, int build})>> _builds(
+    Storage storage,
+    String folder,
+  ) async {
+    final semverName = RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$');
+    final buildName = RegExp(r'^\d{1,10}$');
+    final builds = <({String path, int build})>[];
+    for (final semver in await storage.list('$folder/')) {
+      if (semver.size != null || !semverName.hasMatch(semver.name)) continue;
+      for (final build in await storage.list('$folder/${semver.name}/')) {
+        if (build.size != null || !buildName.hasMatch(build.name)) continue;
+        builds.add((
+          path: '${semver.name}/${build.name}',
+          build: int.parse(build.name),
+        ));
+      }
+    }
+    // The build number only grows, so it tells the newest; semvers do not.
+    return builds..sort((a, b) => b.build.compareTo(a.build));
+  }
+
   /// Deletes every `<semver>/<build>/` folder of [folder] but the newest
   /// [keep] and the ones a pointer names, each folder's files in one request.
   Future<void> _prune(
@@ -793,12 +829,13 @@ class Publisher {
     final pointers = [StorageLayout.latest(folder)];
     final pinned = <String, String>{};
     for (final pointer in pointers) {
-      // After a publish, its own manifest: the CDN may still serve the old one.
+      // After a publish, its own manifest; otherwise the bucket's: the CDN may
+      // still serve the one before a rollback, and its build would go.
       final text = pointer == StorageLayout.latest(folder) && published != null
           ? published
-          : await storage.readPublic(pointer);
-      // Unreadable is not "nothing to keep": a private bucket also reads as
-      // missing, and the build devices are sent to would go.
+          : await storage.readPublic(pointer, signedIn: true);
+      // Missing is not "nothing to keep": the build devices are sent to
+      // would go.
       if (text == null) {
         throw PublishException(
           '${storage.publicUrl(pointer)} not found: nothing is deleted '
@@ -830,22 +867,7 @@ class Publisher {
       }
     }
 
-    final semverName = RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$');
-    final buildName = RegExp(r'^\d{1,10}$');
-    final builds = <({String path, int build})>[];
-    for (final semver in await storage.list('$folder/')) {
-      if (semver.size != null || !semverName.hasMatch(semver.name)) continue;
-      for (final build in await storage.list('$folder/${semver.name}/')) {
-        if (build.size != null || !buildName.hasMatch(build.name)) continue;
-        builds.add((
-          path: '${semver.name}/${build.name}',
-          build: int.parse(build.name),
-        ));
-      }
-    }
-    // The build number only grows, so it tells the newest; semvers do not.
-    builds.sort((a, b) => b.build.compareTo(a.build));
-
+    final builds = await _builds(storage, folder);
     out.writeln(
       'Builds in ${storage.bucket}/$folder: ${builds.length}. Keeping the '
       'newest $keep and any a pointer names.',
