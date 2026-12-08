@@ -106,12 +106,12 @@ QR tool, such as `qrencode -t ANSIUTF8 '<link>'`. On the device:
 3. Go back and tap **Install**. Google Play Protect may warn about an app it
    does not know; choose to install anyway.
 
-Since 30 September 2026 in Brazil, Indonesia, Singapore and Thailand, and
-worldwide in 2027, certified Android devices only install and update apps
-registered by a [verified developer](https://android-developers.googleblog.com/2026/03/android-developer-verification-rolling-out-to-all-developers.html).
-Register the app in the Android Developer Console (a free limited-distribution
-account covers up to 20 devices), or install with `adb` or the advanced flow.
-Details in [#73](https://github.com/Franklyn-R-Silva/supabase_app_distribution/issues/73).
+From 2027, certified Android devices only install and update apps registered
+by a verified developer (in Brazil, Indonesia, Singapore and Thailand, apps
+from a few app stores already). Register the app in the Android Developer
+Console (a free limited distribution account covers up to 50 devices), or
+install with `adb` or the advanced flow. See
+[Developer verification](#developer-verification).
 
 Later updates come through the app. To make them silent, allow **Install
 unknown apps** for the app itself too (see
