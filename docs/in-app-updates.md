@@ -494,9 +494,14 @@ the top-level APK (`arm64-v8a`) would not install either. `checkForUpdate`
 already returns the device's `url` and `sizeBytes`.
 
 `install` may never return: a silent update ends the process. Otherwise it
-returns as soon as Android shows its confirmation. What happens after that
-(the user cancels, or Android fails and says why on its own screen) is not
-reported to the app; `UpdateGate` simply offers "Update" again.
+returns as soon as Android shows its confirmation. When the app is in the
+background by then (the user left during the download), Android 10+ would
+block that screen without a word, so the plugin keeps it, with its session,
+and shows it when the app comes back; `install` returns then, or fails with
+`installFailed` after 5 minutes, and the confirmation still shows on return.
+What happens after that (the user cancels, or Android fails and says why on
+its own screen) is not reported to the app; `UpdateGate` simply offers
+"Update" again.
 
 Failures are `UpdateException`s; `failure` says who can fix them:
 
@@ -673,10 +678,10 @@ where the user picks this one. It shows at most once per device, and only
 when it helps:
 
 - the app declares `SYSTEM_ALERT_WINDOW`;
-- updates are silent: Android 12+, "Install unknown apps" allowed
-  (`canRequestInstalls()`), and `UPDATE_PACKAGES_WITHOUT_USER_ACTION` not
-  removed. Otherwise Android asks through its own screens, and the last one
-  has an "Open" button;
+- Android 10+, with "Install unknown apps" allowed (`canRequestInstalls()`).
+  Android 10 and 11 confirm every update, and that confirmation just closes
+  when the user taps "Install", with no "Open" button. On Android 12+, only
+  when updates are silent: `UPDATE_PACKAGES_WITHOUT_USER_ACTION` not removed;
 - the app cannot reopen yet (`canReopenAfterUpdate()` is false);
 - the device is not an Android Go (low-RAM) one, which has no such setting
   since Android 10;

@@ -1,7 +1,9 @@
 package com.devfrs.supabase_app_distribution
 
 import android.Manifest
+import android.app.Activity
 import android.app.ActivityManager
+import android.app.Application
 import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -10,6 +12,7 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -59,14 +62,30 @@ class SupabaseAppDistributionPlugin :
     // Copying an APK of tens of MB into the session on the UI thread is an ANR.
     private val worker = Executors.newSingleThreadExecutor()
 
+    // A confirmation that came while the app was in the background, where
+    // Android 10+ blocks starting it without a word: kept, with its session,
+    // until an activity of the app resumes.
+    private var heldConfirm: Intent? = null
+    private val resumed = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityResumed(activity: Activity) = showConfirmation(activity)
+        override fun onActivityCreated(activity: Activity, state: Bundle?) {}
+        override fun onActivityStarted(activity: Activity) {}
+        override fun onActivityPaused(activity: Activity) {}
+        override fun onActivityStopped(activity: Activity) {}
+        override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
+        override fun onActivityDestroyed(activity: Activity) {}
+    }
+
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "supabase_app_distribution")
         channel.setMethodCallHandler(this)
+        (context as? Application)?.registerActivityLifecycleCallbacks(resumed)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        (context as? Application)?.unregisterActivityLifecycleCallbacks(resumed)
         // Nobody left to hear the answer: fail the call instead of leaving Dart waiting.
         finishInstall("INTERRUPTED", "The app stopped before the installer answered.")
         worker.shutdown()
@@ -101,12 +120,13 @@ class SupabaseAppDistributionPlugin :
             // Kept until the app's data is cleared, unlike the cache, and left
             // out of Auto Backup, so a restore never brings it to a new device.
             "noBackupDir" to context.noBackupFilesDir.path,
-            // Only silent updates (Android 12+, with the permission kept) close
-            // the app with nobody watching; Android's own screens end with "Open".
+            // Every update closes the app. Android 10 and 11 confirm each one,
+            // and a session's confirmation just finishes, with no "Open"
+            // button; on 12+ only silent updates (the permission kept) ask.
             "canAskToReopen" to (
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    declares(Manifest.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION) &&
-                    canAskToReopen()
+                canAskToReopen() &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                        declares(Manifest.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION))
                 ),
         )
     }
@@ -229,9 +249,13 @@ class SupabaseAppDistributionPlugin :
         sessionId = id
         try {
             installer.openSession(id).use { session ->
-                session.openWrite("update.apk", 0, apk.length()).use { out ->
-                    apk.inputStream().use { it.copyTo(out) }
-                    session.fsync(out)
+                // Opened first: to make room, openWrite() may clear app caches,
+                // this APK included, and an open file is still read in full.
+                apk.inputStream().use { input ->
+                    session.openWrite("update.apk", 0, apk.length()).use { out ->
+                        input.copyTo(out)
+                        session.fsync(out)
+                    }
                 }
                 // MUTABLE: the system fills in the status extras; an immutable
                 // intent makes the commit fail on Android 12+.
@@ -279,16 +303,19 @@ class SupabaseAppDistributionPlugin :
                     return
                 }
                 // The real confirmation carries no URI: never grant one.
-                confirm.removeFlags(
+                // Not removeFlags(): API 26, so a crash on Android 7.
+                confirm.flags = confirm.flags and (
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
                         Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                         Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
-                )
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                ).inv()
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                (activity?.activity ?: context).startActivity(confirm)
-                // The user decides from here; nothing is left to wait for.
-                finishInstall(null, null)
+                heldConfirm = confirm
+                val app = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
+                if (app.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+                    showConfirmation(activity?.activity ?: context)
+                }
             }
             // Rarely arrives: on success the system kills the process.
             PackageInstaller.STATUS_SUCCESS -> finishInstall(null, null)
@@ -305,8 +332,17 @@ class SupabaseAppDistributionPlugin :
         }
     }
 
+    private fun showConfirmation(from: Context) {
+        val confirm = heldConfirm ?: return
+        heldConfirm = null
+        from.startActivity(confirm)
+        // The user decides from here; nothing is left to wait for.
+        finishInstall(null, null)
+    }
+
     // A Result takes one answer; a second one throws IllegalStateException.
     private fun finishInstall(errorCode: String?, message: String?) {
+        heldConfirm = null
         val result = pendingInstall ?: return
         pendingInstall = null
         sessionId = NO_SESSION

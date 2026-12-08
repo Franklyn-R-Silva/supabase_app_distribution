@@ -628,7 +628,8 @@ class SupabaseAppDistribution {
   /// the app's `POST_NOTIFICATIONS` permission), and reopens the app only when
   /// it holds "Display over other apps": Android 10+ blocks the rest (see
   /// "Reopening after the update" in docs/in-app-updates.md). Otherwise this
-  /// returns once the system's confirmation is on screen; a cancel or a
+  /// returns once the system's confirmation is on screen, which waits for
+  /// the app to come back when it is in the background; a cancel or a
   /// failure after that is shown by Android, not reported here.
   ///
   /// Throws [UpdateException], or [UnsupportedError] outside Android.
@@ -663,7 +664,11 @@ class SupabaseAppDistribution {
       if (text.contains('NO_MATCHING_ABIS')) {
         throw const UpdateException(UpdateFailure.installFailed, _noAbi);
       }
-      if (text.contains('INSUFFICIENT_STORAGE')) {
+      // Android's verdict, or a full disk while the APK is copied into the
+      // installer's session ("Failed to allocate 1234 because only ...").
+      if (RegExp(
+        r'INSUFFICIENT_STORAGE|ENOSPC|allocate \d|Failed to free',
+      ).hasMatch(text)) {
         throw const UpdateException(
           UpdateFailure.installFailed,
           'There is not enough free storage to install the update.',
@@ -701,8 +706,8 @@ class SupabaseAppDistribution {
       _isAndroid &&
       (await _channel.invokeMethod<bool>('openInstallSettings') ?? false);
 
-  /// Whether Android lets the app open itself again after a silent update,
-  /// that is, whether it holds "Display over other apps".
+  /// Whether Android lets the app open itself again after an update, that
+  /// is, whether it holds "Display over other apps".
   ///
   /// Always `true` below Android 10, which does not need it. `false` outside
   /// Android, when the app does not declare `SYSTEM_ALERT_WINDOW` in its
@@ -727,11 +732,11 @@ class SupabaseAppDistribution {
   /// Whether asking the user for "Display over other apps" helps now, for an
   /// app that draws its own prompt instead of `UpdateGate.askToReopen`.
   ///
-  /// `true` only when updates are silent (Android 12+, "Install unknown
-  /// apps" allowed, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` kept), the app
-  /// declares `SYSTEM_ALERT_WINDOW`, the device is not Android Go, and the
-  /// app cannot reopen yet. Remembering that the user was asked is up to the
-  /// app.
+  /// `true` only on Android 10+ with "Install unknown apps" allowed, when the
+  /// app declares `SYSTEM_ALERT_WINDOW`, the device is not Android Go, and
+  /// the app cannot reopen yet; on Android 12+ also only when updates are
+  /// silent (`UPDATE_PACKAGES_WITHOUT_USER_ACTION` kept). Remembering that
+  /// the user was asked is up to the app.
   Future<bool> shouldAskToReopen() async =>
       _isAndroid &&
       (await _info)['canAskToReopen'] == true &&

@@ -969,6 +969,32 @@ void main() {
       );
     });
 
+    test('reports a full disk as such, also while copying the APK', () async {
+      // Android's verdict, then the copy into the session: its allocation
+      // (two sources), the cache it could not free, and a write.
+      for (final message in [
+        'INSTALL_FAILED_INSUFFICIENT_STORAGE: Failed to override installation',
+        'Failed to allocate 104857600 because only 52428800 allocatable',
+        "Well this is embarassing; we can't allocate 104857600 for /data/a",
+        'Failed to free 104857600 on storage device at /data',
+        'write failed: ENOSPC (No space left on device)',
+      ]) {
+        onInstall = (_) =>
+            throw PlatformException(code: 'SESSION_FAILED', message: message);
+        await expectLater(
+          distribution.install(File('/a.apk')),
+          throwsA(
+            isA<UpdateException>().having(
+              (e) => e.message,
+              'message',
+              contains('not enough free storage'),
+            ),
+          ),
+          reason: message,
+        );
+      }
+    });
+
     test('explains a developer verification block', () async {
       Matcher says(String text) => throwsA(
         isA<UpdateException>()

@@ -85,9 +85,9 @@ class UpdateTexts {
   final String reopenLater;
 
   static const _reopenBody =
-      'Updates install by themselves, which closes the app. So that it opens '
-      'again by itself afterwards, pick this app on the next screen and turn '
-      'on "Display over other apps".';
+      'Installing an update closes the app. So that it opens again by itself '
+      'afterwards, pick this app on the next screen and turn on "Display over '
+      'other apps".';
 
   /// Version and size on the compact banner's one line, such as
   /// `1.4.0 (31.1 MB)`; screen readers read [available] instead.
@@ -183,16 +183,17 @@ class UpdateGate extends StatefulWidget {
   requiredBuilder;
 
   /// Asks once per device for "Display over other apps", so the app opens
-  /// again by itself after a silent update.
+  /// again by itself after an update.
   ///
   /// The app must declare `SYSTEM_ALERT_WINDOW`; an app on Google Play should
   /// not. The prompt shows below the app only when it helps
-  /// ([SupabaseAppDistribution.shouldAskToReopen]): updates are silent
-  /// (Android 12+ with "Install unknown apps" allowed), the app cannot reopen
-  /// yet, the device is not Android Go, the user was never asked ("Not now"
-  /// is an answer too) and no required update blocks the app. The answer is
-  /// kept outside the cache and Auto Backup: clearing the cache does not
-  /// bring the prompt back, and a backup does not carry it to a new device.
+  /// ([SupabaseAppDistribution.shouldAskToReopen]): Android 10+ with "Install
+  /// unknown apps" allowed (on 12+, only when updates are silent), the app
+  /// cannot reopen yet, the device is not Android Go, the user was never
+  /// asked ("Not now" is an answer too) and no required update blocks the
+  /// app. The answer is kept outside the cache and Auto Backup: clearing the
+  /// cache does not bring the prompt back, and a backup does not carry it to
+  /// a new device.
   ///
   /// It shows with [bannerBuilder] too, with the texts of [texts]. To draw
   /// your own, leave this off and use

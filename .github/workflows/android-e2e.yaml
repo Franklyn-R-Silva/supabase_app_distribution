@@ -79,3 +79,13 @@ jobs:
           api-level: ${{ matrix.api-level }}
           arch: x86_64
           script: tool/android_e2e.sh ${{ runner.temp }}/build1.apk ${{ runner.temp }}/build2.apk ${{ matrix.expect }}
+
+      # An Android API above minSdk without a version check compiles fine and
+      # crashes on the old devices no leg here runs: every update did on
+      # Android 7 (#102). Lint's NewApi check fails on it. In one leg, on the
+      # Gradle its build warmed up, and after the emulator so that neither
+      # failure hides the other.
+      - name: Lint the plugin
+        if: ${{ !cancelled() && matrix.expect == 'confirmation' }}
+        working-directory: example/android
+        run: ./gradlew :supabase_app_distribution:lintDebug
