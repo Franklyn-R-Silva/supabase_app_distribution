@@ -51,7 +51,23 @@ The default folder is the real application id, including an
 ## What the user sees
 
 `UpdateGate` checks when the app starts and every time it returns to the
-foreground.
+foreground. An app that stays open all day, such as a kiosk, a scanner or a
+dashboard, rarely leaves the foreground, so a required update would wait for
+the next restart. `checkEvery` makes it check again while it is open:
+
+```dart
+builder: (context, child) => UpdateGate(
+  distribution: updates,
+  checkEvery: const Duration(minutes: 30),
+  child: child!,
+),
+```
+
+Each check is one small GET of the public `latest.json` per device per
+interval, only while the app is in the foreground. The interval counts from the
+end of the last check, whatever started it; in the background nothing runs, and
+the return checks at once. It is off by default: most apps leave the foreground
+often enough.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/states.png" alt="A notes app in four states: the optional-update banner with Not now and Update; the banner downloading at 62%; a failed download in red with Not now and Try again; and the full-screen Update required page with the notes and an Update button" width="860">
@@ -75,8 +91,8 @@ foreground.
   cache, by hand or with a cleaner, keeps it; clearing the app's data forgets
   it until the next successful check.
 - **Failures**: an automatic check that fails (no signal, server down) stays
-  silent and is retried on the next resume. A failed download or install shows
-  why, and "Try again".
+  silent and is retried on the next resume, or after `checkEvery`. A failed
+  download or install shows why, and "Try again".
 
 The built-in UI uses the app's Material theme, announces progress and
 failures to screen readers, and reflows with large text. To change its look,
@@ -355,7 +371,8 @@ The gate still:
   shows, and hides it while the keyboard is open;
 - shows the required screen in place of the app's navigator, so Back leaves
   the app instead of entering it;
-- checks at start and on every resume, never two at a time.
+- checks at start, on every resume and after `checkEvery`, never two at a
+  time.
 
 What the builders own:
 
