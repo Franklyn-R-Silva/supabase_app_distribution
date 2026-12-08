@@ -59,7 +59,9 @@ foreground.
 
 - **Optional update**: a banner below the app with the version, size, notes,
   "Update" and "Not now". "Not now" hides it until a newer release or the next
-  start. While downloading, the banner shows the progress.
+  start. While downloading, the banner shows the progress. When the APK is
+  already downloaded ([in the background](#downloading-in-the-background)),
+  the banner says it is ready to install and "Update" installs it at once.
 - **Required update**: when `release.isRequiredFor(installedBuild)` is true,
   that is, the installed build is below the release's `minSupportedBuild` (the
   publisher's `--mandatory` sets it), the app is replaced by a screen that
@@ -89,6 +91,7 @@ UpdateGate(
   distribution: updates,
   texts: UpdateTexts(
     available: (r) => 'New version ${r.semver}',
+    ready: (r) => 'Version ${r.semver} is ready',
     requiredTitle: 'Please update',
     requiredBody: (r) => 'Install version ${r.semver} to continue.',
     update: 'Install',
@@ -284,6 +287,7 @@ UpdateGate(
 | `error` | Why it failed, usually an `UpdateException`; set only when `failed` |
 | `update()` | Downloads and installs, or tries again after a failure; does nothing while downloading or installing |
 | `later()` | Hides the banner until a newer build or the next start; `null` for a required update and while downloading or installing |
+| `downloaded` | The APK is already downloaded, for example [in the background](#downloading-in-the-background): `update()` installs it without downloading it again |
 
 ```dart
 class MyUpdateBanner extends StatelessWidget {
@@ -397,7 +401,9 @@ next try (with an HTTP `Range` request; a server that ignores it sends the
 whole file again). Two calls at the same time, such as the UI and a
 background isolate, don't collide: the second one waits for the first,
 reporting its progress, then returns the same APK. A download whose app was
-killed is taken over at once on the next try.
+killed is taken over at once on the next try. `isDownloaded(release)` tells,
+without hashing the APK, whether `download` already saved it, for a "ready
+to install" label.
 
 A release published with `--split-per-abi` has one APK per ABI. `download`
 takes the first ABI of the device's `Build.SUPPORTED_ABIS`, its order of
@@ -440,6 +446,79 @@ When nothing is published yet, `checkForUpdate` returns `null`, not an error.
 A bucket that does not exist is an error. When the check fails but the last
 manifest read is required for the installed build, `checkForUpdate` returns
 that manifest instead of throwing, so a forced update holds offline.
+
+## Downloading in the background
+
+With a 50–100 MB APK, "Update" can mean a long wait on mobile data. The app
+can download updates ahead of time with
+[workmanager](https://pub.dev/packages/workmanager), on unmetered networks
+such as Wi-Fi; the next time it opens, `UpdateGate` says the update is ready, and "Update" installs
+it at once. This package does not depend on workmanager: the app adds it.
+
+```dart
+const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
+const supabaseKey = String.fromEnvironment('SUPABASE_KEY');
+
+// Runs in a background isolate: no Activity, and no Supabase.instance.
+@pragma('vm:entry-point')
+void downloadUpdates() {
+  Workmanager().executeTask((task, inputData) async {
+    // The client only builds the public URL of latest.json: no session.
+    final updates = SupabaseAppDistribution(
+      SupabaseClient(supabaseUrl, supabaseKey),
+    );
+    try {
+      final release = await updates.checkForUpdate();
+      if (release != null) await updates.download(release);
+      return true;
+    } on UpdateException catch (e) {
+      // false: WorkManager tries again later, with backoff. Retrying does
+      // not fix the other failures.
+      return e.failure != UpdateFailure.network;
+    }
+  });
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseKey);
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    await Workmanager().initialize(downloadUpdates);
+    await Workmanager().registerPeriodicTask(
+      'download-updates',
+      'download-updates',
+      frequency: const Duration(hours: 6),
+      constraints: Constraints(
+        networkType: NetworkType.unmetered,
+        requiresBatteryNotLow: true,
+        requiresStorageNotLow: true,
+      ),
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+    );
+  }
+  runApp(const MyApp());
+}
+```
+
+- **The constraints.** `unmetered` is a network not billed by use, usually
+  Wi-Fi; Android counts a phone's hotspot as metered. With the battery and
+  storage constraints, the job never costs the user data, a low battery or
+  the last free space.
+- **`keep`.** The app registers the job on every start, and `keep` leaves the
+  scheduled one alone. `replace` would restart its period each time, so an
+  app opened more often than every 6 hours would never run it. To change the
+  frequency or the constraints later, register under another name, or use
+  `ExistingPeriodicWorkPolicy.update`.
+- **Only the download.** The job never installs: Android may ask for a
+  confirmation, and a silent update would close the app under the user. A
+  required update still blocks the app; it only installs sooner.
+- **Next to `UpdateGate`.** `checkForUpdate` and `download` need no
+  Activity: the plugin answers them from the application context, which the
+  background engine has too. The job and the UI share one download (see
+  [Without the widget](#without-the-widget)), and an APK whose release was
+  replaced since fails the size and SHA-256 check and is downloaded again.
+  The cache keeps one APK at a time, and `checkForUpdate` deletes it once the
+  app is up to date.
 
 ## Android
 

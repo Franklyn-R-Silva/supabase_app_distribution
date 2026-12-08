@@ -260,7 +260,10 @@ class SupabaseAppDistribution {
           onProgress?.call(stat.size, release.sizeBytes);
         }
       });
-      return await _download(apk, part, release, onProgress);
+      final file = await _download(apk, part, release, onProgress);
+      // Lets isDownloaded() answer without hashing the APK again.
+      await _quietly(() => _marker(apk).writeAsString(release.sha256));
+      return file;
     } on FileSystemException catch (e) {
       // A full disk, or Android clearing the cache mid-download.
       throw UpdateException(
@@ -483,6 +486,32 @@ class SupabaseAppDistribution {
     // Streamed: reading a 100 MB APK at once costs 100 MB of RAM.
     final digest = await sha256.bind(file.openRead()).first;
     return digest.toString() == release.sha256;
+  }
+
+  // The SHA-256 of the APK [download] last verified. Named like the parts,
+  // so checkForUpdate() deletes it with them.
+  static File _marker(File apk) => File('${apk.path}.sha256');
+
+  /// Whether [download] already saved the APK of [release], for example in a
+  /// background job, so it only has to verify it: a cheap check for a "ready
+  /// to install" UI.
+  ///
+  /// It reads what [download] noted after verifying the APK and compares the
+  /// file's size, without hashing it; [download] still verifies it in full.
+  /// Always `false` outside Android.
+  Future<bool> isDownloaded(ReleaseManifest release) async {
+    if (!_isAndroid) return false;
+    final info = await _info;
+    // The APK download() would take, as with a manifest published per ABI.
+    release = _forDevice(release, info);
+    final apk = _apk(info);
+    try {
+      final size = await apk.length();
+      return (release.sizeBytes == 0 || size == release.sizeBytes) &&
+          await _marker(apk).readAsString() == release.sha256;
+    } on FileSystemException {
+      return false;
+    }
   }
 
   /// Hands [apk] to Android's package installer.

@@ -161,6 +161,7 @@ void main() {
         ..writeAsBytesSync(_apkBytes);
       File('${apk.path}.part').writeAsBytesSync([1, 2]); // 0.1.0's name
       File('${apk.path}.${'a' * 64}.part').writeAsBytesSync([1, 2]);
+      File('${apk.path}.sha256').writeAsStringSync('a' * 64);
       final lock = File('${apk.path}.lock')..writeAsStringSync('$pid 1');
       File('${cache.path}/other.txt').createSync();
       List<String> files() =>
@@ -176,6 +177,7 @@ void main() {
           'supabase_app_distribution.apk.part',
           'supabase_app_distribution.apk.${'a' * 64}.part',
           'supabase_app_distribution.apk.lock',
+          'supabase_app_distribution.apk.sha256',
         ]),
       );
 
@@ -317,6 +319,43 @@ void main() {
       expect(apk.readAsBytesSync(), _apkBytes);
     });
 
+    test(
+      'isDownloaded tells the APK of a release without hashing it',
+      () async {
+        final distribution = SupabaseAppDistribution(supabase);
+        expect(await distribution.isDownloaded(_release()), isFalse);
+        await download(_release(), () => http.Response.bytes(_apkBytes, 200));
+        expect(await distribution.isDownloaded(_release()), isTrue);
+
+        // A new release replaces the APK of the old one.
+        final newer = _apkBytes.reversed.toList();
+        final release = _release(
+          build: 9,
+          sha: sha256.convert(newer).toString(),
+        );
+        expect(await distribution.isDownloaded(release), isFalse);
+        final apk = await download(
+          release,
+          () => http.Response.bytes(newer, 200),
+        );
+        expect(apk.readAsBytesSync(), newer);
+        expect(await distribution.isDownloaded(release), isTrue);
+        expect(await distribution.isDownloaded(_release()), isFalse);
+
+        // Other bytes of the same size pass the cheap check, not download().
+        apk.writeAsBytesSync(_apkBytes);
+        expect(await distribution.isDownloaded(release), isTrue);
+        final again = await download(
+          release,
+          () => http.Response.bytes(newer, 200),
+        );
+        expect(again.readAsBytesSync(), newer);
+
+        apk.writeAsBytesSync([1, 2, 3]);
+        expect(await distribution.isDownloaded(release), isFalse);
+      },
+    );
+
     test('rejects a truncated download and keeps nothing', () async {
       await expectLater(
         download(
@@ -354,7 +393,9 @@ void main() {
             );
           }),
         );
-        await apk.delete(); // Downloaded again by the next device.
+        // Downloaded again by the next device.
+        await apk.delete();
+        await File('${apk.path}.sha256').delete();
         return '$asked';
       }
 
@@ -461,7 +502,13 @@ void main() {
       File lock() => File('${cache.path}/supabase_app_distribution.apk.lock');
 
       List<String> files() =>
-          cache.listSync().map((f) => f.uri.pathSegments.last).toList();
+          cache.listSync().map((f) => f.uri.pathSegments.last).toList()..sort();
+
+      // What a finished download leaves.
+      const apkAndMarker = [
+        'supabase_app_distribution.apk',
+        'supabase_app_distribution.apk.sha256',
+      ];
 
       test('continues an interrupted download where it stopped', () async {
         final ranges = <String?>[];
@@ -476,7 +523,7 @@ void main() {
         expect(ranges, [null, 'bytes=600-']);
         expect(apk.readAsBytesSync(), _apkBytes);
         expect(progress, [70, 80, 90, 100]);
-        expect(files(), ['supabase_app_distribution.apk']);
+        expect(files(), apkAndMarker);
       });
 
       test('resumes the APK of the device ABI from its own part', () async {
@@ -499,7 +546,11 @@ void main() {
         );
         expect(asked, ['$_arm32Url bytes=120-']);
         expect(apk.readAsBytesSync(), _arm32);
-        expect(files(), ['supabase_app_distribution.apk']);
+        expect(files(), apkAndMarker);
+        expect(
+          await SupabaseAppDistribution(supabase).isDownloaded(_split),
+          isTrue,
+        );
       });
 
       test('starts over when the server ignores the Range (200)', () async {
@@ -525,7 +576,9 @@ void main() {
         expect((await fetch(ranges)).readAsBytesSync(), _apkBytes);
         expect(ranges, ['bytes=1000-']);
 
-        File('${cache.path}/supabase_app_distribution.apk').deleteSync();
+        for (final name in apkAndMarker) {
+          File('${cache.path}/$name').deleteSync();
+        }
         part().writeAsBytesSync(_apkBytes.reversed.toList());
         await expectLater(fetch(ranges), fails(UpdateFailure.corrupted));
         expect(files(), isEmpty);
@@ -541,7 +594,7 @@ void main() {
         final apk = await fetch(ranges);
         expect(ranges, [null]);
         expect(apk.readAsBytesSync(), _apkBytes);
-        expect(files(), ['supabase_app_distribution.apk']);
+        expect(files(), apkAndMarker);
       });
 
       test('two calls at the same time share one download', () async {
@@ -557,7 +610,7 @@ void main() {
         for (final apk in apks) {
           expect(apk.readAsBytesSync(), _apkBytes);
         }
-        expect(files(), ['supabase_app_distribution.apk']);
+        expect(files(), apkAndMarker);
       });
 
       test('waits for a live lock, showing its progress', () async {
@@ -575,7 +628,7 @@ void main() {
       test('takes over the lock of a process that was killed', () async {
         lock().writeAsStringSync('$_deadPid 1');
         expect((await fetch([])).readAsBytesSync(), _apkBytes);
-        expect(files(), ['supabase_app_distribution.apk']);
+        expect(files(), apkAndMarker);
       });
 
       test('takes over a lock dated after now (clock set back)', () async {
@@ -583,7 +636,7 @@ void main() {
           ..writeAsStringSync('$pid 1')
           ..setLastModifiedSync(DateTime.now().add(const Duration(days: 1)));
         expect((await fetch([])).readAsBytesSync(), _apkBytes);
-        expect(files(), ['supabase_app_distribution.apk']);
+        expect(files(), apkAndMarker);
       });
 
       test('leaves alone a lock someone else took over', () async {

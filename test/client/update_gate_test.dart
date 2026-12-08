@@ -15,6 +15,7 @@ class _FakeDistribution implements SupabaseAppDistribution {
   final ReleaseManifest? release;
   Completer<File> downloading = Completer();
   void Function(int received, int total)? onProgress;
+  bool downloaded = false;
   int installs = 0;
 
   @override
@@ -22,6 +23,9 @@ class _FakeDistribution implements SupabaseAppDistribution {
 
   @override
   Future<int> installedBuild() async => 7;
+
+  @override
+  Future<bool> isDownloaded(ReleaseManifest release) async => downloaded;
 
   @override
   Future<File> download(
@@ -108,6 +112,21 @@ void main() {
     expect(fake.installs, 1);
     // Back from the system confirmation: the button is offered again.
     expect(find.text('Update'), findsOneWidget);
+  });
+
+  testWidgets('an update already downloaded installs at once', (tester) async {
+    final fake = _FakeDistribution(_release())..downloaded = true;
+    await _pump(tester, fake);
+    expect(find.text('Version 1.1.0 is ready to install'), findsOneWidget);
+
+    await tester.tap(find.text('Update'));
+    await tester.pump();
+    expect(find.text('Installing the update…'), findsOneWidget);
+
+    // The APK was gone after all: the real download shows.
+    fake.onProgress!(50, 100);
+    await tester.pump();
+    expect(find.text('Downloading the update… 50%'), findsOneWidget);
   });
 
   testWidgets('a failure explains itself and offers to try again', (
