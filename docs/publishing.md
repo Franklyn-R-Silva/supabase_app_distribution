@@ -106,12 +106,12 @@ QR tool, such as `qrencode -t ANSIUTF8 '<link>'`. On the device:
 3. Go back and tap **Install**. Google Play Protect may warn about an app it
    does not know; choose to install anyway.
 
-Since 30 September 2026 in Brazil, Indonesia, Singapore and Thailand, and
-worldwide in 2027, certified Android devices only install and update apps
-registered by a [verified developer](https://android-developers.googleblog.com/2026/03/android-developer-verification-rolling-out-to-all-developers.html).
-Register the app in the Android Developer Console (a free limited-distribution
-account covers up to 20 devices), or install with `adb` or the advanced flow.
-Details in [#73](https://github.com/Franklyn-R-Silva/supabase_app_distribution/issues/73).
+From 2027, certified Android devices only install and update apps registered
+by a verified developer (in Brazil, Indonesia, Singapore and Thailand, apps
+from a few app stores already). Register the app in the Android Developer
+Console (the free limited distribution account, for students and hobbyists,
+covers up to 50 devices), or install with `adb` or the advanced flow. See
+[Developer verification](#developer-verification).
 
 Later updates come through the app. To make them silent, allow **Install
 unknown apps** for the app itself too (see
@@ -252,6 +252,60 @@ moved to a new key on purpose.
 If `apksigner` cannot run (no SDK, no Java) and a key is pinned, the publish
 stops: an unchecked key could break every installed app. Before any key is
 pinned it only warns, and the next publish that can run `apksigner` records it.
+
+## Developer verification
+
+Google now requires Android apps to be registered by a
+[verified developer](https://developer.android.com/developer-verification).
+On a certified device (one that ships with Google Play), Android refuses to
+install or update an app that is not registered. Updates of an app installed
+long ago are refused too.
+
+When it applies:
+
+- **Since 30 September 2026**, in Brazil, Indonesia, Singapore and Thailand,
+  but only for installs from a few app stores: Google Play, Galaxy Store, and
+  the stores of Honor, OPPO, Transsion, vivo and Xiaomi. An app that updates
+  itself through this package is not one of them, so it is not checked yet.
+- **In 2027**, worldwide, for every app on certified devices. From
+  then on, an app that is not registered stops updating.
+- **Never** on devices that are not certified (AOSP builds, devices without
+  Google Play), and never for `adb` installs.
+
+Register before 2027:
+
+1. Create an account in the
+   [Android Developer Console](https://developer.android.com/developer-verification/guides/android-developer-console),
+   or use your Play Console account. A full account needs an ID check and a
+   $25 fee; an organization also needs a D-U-N-S number. The free
+   [limited distribution account](https://developer.android.com/developer-verification/guides/limited-distribution)
+   needs no ID and covers up to 50 devices. Each device accepts the app
+   through a QR code or a link. Google offers it to students and hobbyists.
+2. Register the package name (the `applicationId`) with the SHA-256
+   fingerprint of the signing key. Use the key the publisher pins:
+   `signing_sha256` in `pubspec.yaml`, or `signingCertSha256` in the published
+   `latest.json`. Registration links the package to that key.
+3. Prove you hold the key: the console gives you a small file to put in the
+   APK's assets. Sign that APK with the release key and upload it.
+
+Without registration, two ways still work:
+
+- **`adb install -r app-release.apk`** installs and updates with no check.
+- **The advanced flow**, set up once on each device: turn on developer
+  options, confirm nobody is coaching you, restart, wait one day, then confirm
+  with a fingerprint, face or PIN. It stays on for 7 days or for good. Each
+  install shows a warning with "Install anyway". Turned off, updates fail
+  again.
+
+Managed devices: Google exempts apps an organization deploys through its own
+store to devices enrolled in Android Enterprise (fully managed, or a work
+profile). It does not say whether an app that updates itself on such a device
+is exempt too, and it advises registering these apps anyway.
+
+Google does not document yet what Android 8 to 16 QPR1 tell the app when they
+block an update, or what happens to an APK signed with a key that is not
+registered. What the app sees on newer Android is in
+[In-app updates](in-app-updates.md#without-the-widget).
 
 ## Release notes
 

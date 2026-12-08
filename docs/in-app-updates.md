@@ -270,6 +270,14 @@ Failures are `UpdateException`s; `failure` says who can fix them:
 session Android refused up front; after a confirmation, Android reports the
 failure itself.
 
+From 2027, certified devices refuse to update an app that is not registered
+by a verified developer (see
+[Developer verification](publishing.md#developer-verification)). What the app
+sees is documented only for Android 16 QPR2 or later, on a silent update: with
+`targetSdk` 36 or lower, Android's own screen explains it; from `targetSdk` 37,
+`install` throws `installFailed` with a message that says so. After a
+confirmation the app is not told, and the update just does not happen.
+
 When nothing is published yet, `checkForUpdate` returns `null`, not an error.
 A bucket that does not exist is an error. When the check fails but the last
 manifest read is required for the installed build, `checkForUpdate` returns

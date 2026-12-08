@@ -8,6 +8,8 @@
 - The publisher reports a missing, misspelled or private bucket as such instead of as "nothing published yet", so a publish to the wrong bucket stops before the build (#63).
 - `download()` resumes a download cut short where it stopped (HTTP `Range`), never continuing the part of another release, and two calls at the same time, such as the UI and a background isolate, share one download instead of overwriting each other (#58).
 - `--split-per-abi`, or `split_per_abi: true` in pubspec.yaml, builds and publishes one APK per ABI, each checked like a single APK; `download()` takes the device's own through `Build.SUPPORTED_ABIS`, and the top-level APK stays the `arm64-v8a` one for older apps. Smaller downloads, and APKs under the Supabase Free plan's 50 MB file limit (#56).
+- `install()` says when Android's developer verification blocked a silent update (Android 16 QPR2+, apps that target API 37+), still as `UpdateFailure.installFailed`; after a confirmation the app is not told (#73).
+- Docs: "Developer verification" in docs/publishing.md: when it applies, registering the app with its signing key, the free limited distribution account, and the `adb` and advanced-flow fallbacks (#73).
 
 ## 0.1.0
 

@@ -216,10 +216,16 @@ class SupabaseAppDistributionPlugin :
             }
             // Rarely arrives: on success the system kills the process.
             PackageInstaller.STATUS_SUCCESS -> finishInstall(null, null)
-            else -> finishInstall(
-                "STATUS_$status",
-                intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Installation failed (status $status).",
-            )
+            else -> {
+                // Android 16 QPR2+ (API 36.1): developer verification refused the APK.
+                // A cancel has the same status; only this extra tells them apart.
+                // Spelled out because compileSdk 36 lacks the constant.
+                val reason = intent.getIntExtra("android.content.pm.extra.DEVELOPER_VERIFICATION_FAILURE_REASON", -1)
+                finishInstall(
+                    if (reason >= 0) "DEVELOPER_VERIFICATION_$reason" else "STATUS_$status",
+                    intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Installation failed (status $status).",
+                )
+            }
         }
     }
 

@@ -534,6 +534,17 @@ class SupabaseAppDistribution {
           'There is not enough free storage to install the update.',
         );
       }
+      // Android's developer verification refused it: the plugin appends
+      // PackageInstaller's DEVELOPER_VERIFICATION_FAILED_REASON_*, and 2 is
+      // DEVELOPER_BLOCKED. Other reasons reach the app through Android's
+      // own screen, not here.
+      if (e.code == 'DEVELOPER_VERIFICATION_2') {
+        throw const UpdateException(
+          UpdateFailure.installFailed,
+          'Android blocked the update because the app is not registered by a '
+          'verified developer. Contact whoever publishes it.',
+        );
+      }
       throw UpdateException(
         UpdateFailure.installFailed,
         'The installation failed: ${e.message ?? e.code}',
