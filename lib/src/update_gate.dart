@@ -85,6 +85,8 @@ class UpdateGate extends StatefulWidget {
     required this.distribution,
     required this.child,
     this.texts = const UpdateTexts(),
+    this.bannerBuilder,
+    this.requiredBuilder,
   });
 
   /// Where the releases come from.
@@ -93,21 +95,93 @@ class UpdateGate extends StatefulWidget {
   /// The app.
   final Widget child;
 
-  /// The texts shown.
+  /// The texts of the built-in UI; a builder draws its own.
   final UpdateTexts texts;
+
+  /// Draws the banner of an optional update in place of the built-in one.
+  ///
+  /// The gate still decides when it shows: it places it below the app, takes
+  /// the app's bottom padding away meanwhile and hides it behind the keyboard.
+  /// The system's bottom inset is now the banner's, so wrap its content in
+  /// `SafeArea(top: false)`. It sits above the app's navigator, with no
+  /// `Material` or `Scaffold` around it.
+  ///
+  /// It owns its semantics: announce progress and failures, for example with
+  /// `Semantics(liveRegion: true)`, as the built-in UI does.
+  final Widget Function(BuildContext context, UpdateState update)?
+  bannerBuilder;
+
+  /// Draws the screen of a required update in place of the built-in one.
+  ///
+  /// It replaces the app's navigator, so Back leaves the app instead of
+  /// entering it, and [UpdateState.later] is `null`. As with [bannerBuilder],
+  /// no `Material` or `Scaffold` is around it, and it owns its semantics.
+  final Widget Function(BuildContext context, UpdateState update)?
+  requiredBuilder;
 
   @override
   State<UpdateGate> createState() => _UpdateGateState();
 }
 
-enum _Step { idle, downloading, installing, failed }
+/// What [UpdateGate] is doing with a release.
+enum UpdateStep {
+  /// Waiting for the user to start the update.
+  idle,
+
+  /// Downloading the APK; see [UpdateState.percent].
+  downloading,
+
+  /// The APK was handed to Android's installer.
+  installing,
+
+  /// The download or the install failed; see [UpdateState.error].
+  failed,
+}
+
+/// A release and what [UpdateGate] is doing with it, for a custom UI
+/// ([UpdateGate.bannerBuilder], [UpdateGate.requiredBuilder]).
+@immutable
+final class UpdateState {
+  /// Creates the state; [UpdateGate] does, and tests of a custom UI can.
+  const UpdateState({
+    required this.release,
+    required this.step,
+    required this.update,
+    this.percent,
+    this.error,
+    this.later,
+  });
+
+  /// The release offered: version, size and notes.
+  final ReleaseManifest release;
+
+  /// What is happening now.
+  final UpdateStep step;
+
+  /// Download progress while [step] is [UpdateStep.downloading]; `null` when
+  /// the size is unknown, and in the other steps.
+  final int? percent;
+
+  /// Why it failed, usually an [UpdateException]; set only when [step] is
+  /// [UpdateStep.failed].
+  final Object? error;
+
+  /// Downloads and installs the release, or tries again after a failure.
+  final VoidCallback update;
+
+  /// Hides the banner until a newer build or the next start; `null` for a
+  /// required update.
+  ///
+  /// The built-in banner offers it only when [step] is idle or failed.
+  final VoidCallback? later;
+}
 
 class _UpdateGateState extends State<UpdateGate> {
   late final AppLifecycleListener _lifecycle;
   ReleaseManifest? _release;
   bool _required = false;
   int? _dismissedBuild;
-  _Step _step = _Step.idle;
+  UpdateStep _step = UpdateStep.idle;
   int? _percent;
   Object? _error;
 
@@ -142,7 +216,7 @@ class _UpdateGateState extends State<UpdateGate> {
         setState(() {
           _release = release;
           _required = required;
-          _step = _Step.idle;
+          _step = UpdateStep.idle;
         });
       }
     } on Object catch (e) {
@@ -160,21 +234,21 @@ class _UpdateGateState extends State<UpdateGate> {
     if (release == null || _busy) return;
     _busy = true;
     setState(() {
-      _step = _Step.downloading;
+      _step = UpdateStep.downloading;
       _percent = null;
     });
     try {
       final d = widget.distribution;
       final apk = await d.download(release, onProgress: _onProgress);
-      if (mounted) setState(() => _step = _Step.installing);
+      if (mounted) setState(() => _step = UpdateStep.installing);
       await d.install(apk);
       // Back here: Android shows its own confirmation (a silent update ends
       // the process instead). Offer the button again in case it is cancelled.
-      if (mounted) setState(() => _step = _Step.idle);
+      if (mounted) setState(() => _step = UpdateStep.idle);
     } on Object catch (e) {
       if (mounted) {
         setState(() {
-          _step = _Step.failed;
+          _step = UpdateStep.failed;
           _error = e;
         });
       }
@@ -193,7 +267,10 @@ class _UpdateGateState extends State<UpdateGate> {
   @override
   Widget build(BuildContext context) {
     final release = _release;
-    if (release != null && _required) return _blockingScreen(release);
+    if (release != null && _required) {
+      return widget.requiredBuilder?.call(context, _state(release)) ??
+          _blockingScreen(release);
+    }
 
     final show =
         release != null &&
@@ -211,15 +288,32 @@ class _UpdateGateState extends State<UpdateGate> {
             child: widget.child,
           ),
         ),
-        if (show) _banner(release),
+        if (show)
+          widget.bannerBuilder?.call(context, _state(release)) ??
+              _banner(release),
       ],
     );
   }
 
+  void _later() => setState(() {
+    _dismissedBuild = _release!.build;
+    _step = UpdateStep.idle;
+  });
+
+  UpdateState _state(ReleaseManifest release) => UpdateState(
+    release: release,
+    step: _step,
+    percent: _step == UpdateStep.downloading ? _percent : null,
+    error: _step == UpdateStep.failed ? _error : null,
+    update: _update,
+    // A required update has no "later": that is what required means.
+    later: _required ? null : _later,
+  );
+
   Widget _banner(ReleaseManifest release) {
     final theme = Theme.of(context);
     return Material(
-      color: _step == _Step.failed
+      color: _step == UpdateStep.failed
           ? theme.colorScheme.errorContainer
           : theme.colorScheme.primaryContainer,
       child: SafeArea(
@@ -234,7 +328,7 @@ class _UpdateGateState extends State<UpdateGate> {
                 widget.texts.available(release),
                 style: theme.textTheme.titleSmall,
               ),
-              if (release.notes.isNotEmpty && _step == _Step.idle)
+              if (release.notes.isNotEmpty && _step == UpdateStep.idle)
                 Text(
                   release.notes,
                   maxLines: 3,
@@ -301,8 +395,8 @@ class _UpdateGateState extends State<UpdateGate> {
   Widget _status({required bool blocking}) {
     final texts = widget.texts;
     final theme = Theme.of(context);
-    if (_step == _Step.downloading || _step == _Step.installing) {
-      final label = _step == _Step.installing
+    if (_step == UpdateStep.downloading || _step == UpdateStep.installing) {
+      final label = _step == UpdateStep.installing
           ? texts.installing
           : texts.downloading(_percent);
       return Column(
@@ -311,7 +405,7 @@ class _UpdateGateState extends State<UpdateGate> {
           Semantics(liveRegion: true, child: Text(label)),
           const SizedBox(height: 8),
           LinearProgressIndicator(
-            value: _step == _Step.installing || _percent == null
+            value: _step == UpdateStep.installing || _percent == null
                 ? null
                 : _percent! / 100,
             semanticsLabel: label,
@@ -320,7 +414,7 @@ class _UpdateGateState extends State<UpdateGate> {
         ],
       );
     }
-    final failed = _step == _Step.failed;
+    final failed = _step == UpdateStep.failed;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -339,13 +433,7 @@ class _UpdateGateState extends State<UpdateGate> {
           children: [
             // A required update has no "later": that is what required means.
             if (!blocking)
-              TextButton(
-                onPressed: () => setState(() {
-                  _dismissedBuild = _release!.build;
-                  _step = _Step.idle;
-                }),
-                child: Text(texts.later),
-              ),
+              TextButton(onPressed: _later, child: Text(texts.later)),
             FilledButton(
               onPressed: _update,
               child: Text(failed ? texts.retry : texts.update),
