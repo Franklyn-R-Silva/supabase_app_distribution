@@ -605,7 +605,11 @@ class SupabaseAppDistribution {
       if (text.contains('NO_MATCHING_ABIS')) {
         throw const UpdateException(UpdateFailure.installFailed, _noAbi);
       }
-      if (text.contains('INSUFFICIENT_STORAGE')) {
+      // Android's verdict, or a full disk while the APK is copied into the
+      // installer's session ("Failed to allocate 1234 because only ...").
+      if (RegExp(
+        r'INSUFFICIENT_STORAGE|ENOSPC|allocate \d|Failed to free',
+      ).hasMatch(text)) {
         throw const UpdateException(
           UpdateFailure.installFailed,
           'There is not enough free storage to install the update.',

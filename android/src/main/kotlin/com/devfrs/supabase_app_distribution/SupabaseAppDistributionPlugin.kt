@@ -229,9 +229,13 @@ class SupabaseAppDistributionPlugin :
         sessionId = id
         try {
             installer.openSession(id).use { session ->
-                session.openWrite("update.apk", 0, apk.length()).use { out ->
-                    apk.inputStream().use { it.copyTo(out) }
-                    session.fsync(out)
+                // Opened first: to make room, openWrite() may clear app caches,
+                // this APK included, and an open file is still read in full.
+                apk.inputStream().use { input ->
+                    session.openWrite("update.apk", 0, apk.length()).use { out ->
+                        input.copyTo(out)
+                        session.fsync(out)
+                    }
                 }
                 // MUTABLE: the system fills in the status extras; an immutable
                 // intent makes the commit fail on Android 12+.
