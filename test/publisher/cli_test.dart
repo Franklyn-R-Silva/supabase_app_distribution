@@ -27,7 +27,7 @@ class FakeSupabase {
   String? deleteReply;
 
   /// What the public URL serves instead of the object, by key: a CDN that
-  /// has not caught up yet.
+  /// has not caught up yet, or an upload the server did not keep whole.
   final stale = <String, List<int>>{};
   bool publisher = true;
   final _uploads =
@@ -252,6 +252,7 @@ void main() {
     int? versionCode,
     String package = folder,
     bool aapt2 = true,
+    bool apksigner = true,
     String? answer,
     // With --split-per-abi: the ABIs the build writes, and what differs per
     // APK file name.
@@ -283,7 +284,9 @@ void main() {
       }
       return 0;
     },
-    signingCert: (apk) async => certs[apk.uri.pathSegments.last] ?? cert,
+    signingCert: (apk) async => apksigner
+        ? certs[apk.uri.pathSegments.last] ?? cert
+        : throw const BuildToolUnavailable('apksigner not found.'),
     // By default the APK carries the version pubspec.yaml has when it is read,
     // as a real build does.
     apkBadging: (apk) async => aapt2
@@ -601,6 +604,13 @@ supabase_app_distribution:
     pubspec('name: shop\nversion: 1.4.0+13\n');
     expect(await run(['--dry-run', '--notes', 'x']), 0, reason: '$err');
     expect(out.toString(), contains('version to 1.4.0+14'));
+    // Signed in, and still uploads nothing.
+    expect(
+      fake.log.where(
+        (l) => l.startsWith('POST /storage/v1/object/downloads_app/'),
+      ),
+      isEmpty,
+    );
     expect(await run(['--notes', 'x']), 0, reason: '$err');
     expect(fake.manifest('$base/latest.json').build, 14);
     expect(fake.objects['$base/1.4.0/13/app-release.apk'], [1]);
@@ -669,6 +679,95 @@ supabase_app_distribution:
     pubspec('name: shop\nversion: 1.0.0+4\n');
     expect(await run(['--notes', 'x'], aapt2: false), 1);
     expect(err.toString(), contains('cannot be checked without aapt2'));
+  });
+
+  test('without apksigner, stops once a key is pinned and warns '
+      'before', () async {
+    const latest = 'downloads_app/$folder/latest.json';
+    pubspec();
+    expect(await run(['--notes', 'x'], apksigner: false), 0, reason: '$err');
+    expect(out.toString(), contains('The signing key is not recorded'));
+
+    // Pinned by the published release, or only by pubspec.yaml.
+    for (final (published, config) in [
+      (keyA, ''),
+      (null, 'supabase_app_distribution:\n  signing_sha256: $keyA\n'),
+    ]) {
+      publish(
+        ReleaseManifest(
+          semver: '1.0.0',
+          build: 3,
+          url: 'u',
+          sha256: 's',
+          signingCertSha256: published,
+        ),
+      );
+      final before = fake.objects[latest];
+      pubspec('name: shop\nversion: 1.0.0+4\n$config');
+      expect(await run(['--notes', 'x'], apksigner: false), 1);
+      expect(fake.objects[latest], before);
+    }
+    expect(
+      RegExp('cannot be checked without apksigner').allMatches('$err'),
+      hasLength(2),
+    );
+    expect(fake.objects.keys.where((k) => k.contains('/1.0.0/4/')), isEmpty);
+  });
+
+  test('signing_sha256 in pubspec.yaml wins over the published key, and a '
+      'mismatch or malformed pin stops the publish', () async {
+    const latest = 'downloads_app/$folder/latest.json';
+    publish(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 2,
+        url: 'u',
+        sha256: 's',
+        signingCertSha256: keyB,
+      ),
+    );
+    final before = fake.objects[latest];
+    String pinned(String pin) =>
+        'name: shop\nversion: 1.0.0+3\n'
+        'supabase_app_distribution:\n  signing_sha256: "$pin"\n';
+    // Upper case with colons, as keytool prints it.
+    final colons = RegExp('..').allMatches(keyA.toUpperCase()).map((m) => m[0]);
+
+    pubspec(pinned('not-a-sha'));
+    expect(await run(['--notes', 'x']), 1);
+    expect(err.toString(), contains('signing_sha256 in pubspec.yaml is not'));
+    pubspec(pinned(keyA));
+    expect(await run(['--notes', 'x'], cert: keyB), 1);
+    expect(
+      err.toString(),
+      allOf(
+        contains('expected: $keyA (signing_sha256 in pubspec.yaml)'),
+        contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE'),
+      ),
+    );
+    expect(fake.objects.keys, [latest]);
+    expect(fake.objects[latest], before);
+
+    pubspec(pinned(colons.join(':')));
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    expect(out.toString(), contains('Signing key OK'));
+    expect(fake.manifest(latest).signingCertSha256, keyA);
+  });
+
+  test('an APK the public URL serves with another size leaves both '
+      'manifests untouched', () async {
+    const base = 'downloads_app/$folder';
+    publish(
+      const ReleaseManifest(semver: '1.0.0', build: 2, url: 'u', sha256: 's'),
+    );
+    final before = fake.objects['$base/latest.json'];
+    pubspec();
+    fake.stale['$base/1.0.0/3/app-release.apk'] = List.filled(999, 7);
+
+    expect(await run(['--notes', 'x']), 1);
+    expect(err.toString(), contains('has 999 bytes'));
+    expect(fake.objects['$base/latest.json'], before);
+    expect(fake.objects.keys, isNot(contains('$base/1.0.0/3/release.json')));
   });
 
   test('--no-build refuses a build that is already published', () async {
