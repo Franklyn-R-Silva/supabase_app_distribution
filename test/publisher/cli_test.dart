@@ -30,6 +30,14 @@ class FakeSupabase {
   /// has not caught up yet (a `cacheNonce` query gets past it), or an upload
   /// the server did not keep whole.
   final stale = <String, List<int>>{};
+
+  /// Like [stale], but served to a `cacheNonce` query too: a CDN that keeps
+  /// its copy whatever the query string.
+  final cached = <String, List<int>>{};
+
+  /// Stored objects a read answers 404 for: `public/<key>` through the public
+  /// URL, `authenticated/<key>` when a policy hides it from the publisher.
+  final hidden = <String>{};
   bool publisher = true;
 
   /// Runs once, right after the first signed-in read of its key: another
@@ -108,8 +116,9 @@ class FakeSupabase {
         return reply(broadcastStatus);
       case 'GET' when path.startsWith(public):
         final key = path.substring(public.length);
+        if (hidden.contains('public/$key')) return reply(400, notFound);
         final nonce = r.uri.queryParameters.containsKey('cacheNonce');
-        final data = (nonce ? null : stale[key]) ?? objects[key];
+        final data = cached[key] ?? (nonce ? null : stale[key]) ?? objects[key];
         if (data == null) return reply(400, notFound);
         if (r.headers.value('range') == 'bytes=0-0') {
           res
@@ -122,7 +131,9 @@ class FakeSupabase {
         return res.close();
       case 'GET' when path.startsWith('${object}authenticated/') && authorized:
         final key = path.substring('${object}authenticated/'.length);
-        final data = objects[key];
+        final data = hidden.contains('authenticated/$key')
+            ? null
+            : objects[key];
         afterFirstRead.remove(key)?.call();
         return data == null
             ? reply(400, notFound)
@@ -232,6 +243,72 @@ const apkType = 'application/vnd.android.package-archive';
 
 String abiApk(String abi) =>
     defaultApkPath.replaceFirst('app-release', 'app-$abi-release');
+
+/// A zip, as an APK is, of [files]: deflated, or stored; with [descriptor],
+/// the sizes follow the data instead of being in the local header.
+Uint8List zipOf(
+  Map<String, String> files, {
+  bool deflate = true,
+  bool descriptor = false,
+}) {
+  Uint8List header(int length, Map<int, int> u16, Map<int, int> u32) {
+    final data = ByteData(length);
+    u16.forEach((at, v) => data.setUint16(at, v, Endian.little));
+    u32.forEach((at, v) => data.setUint32(at, v, Endian.little));
+    return data.buffer.asUint8List();
+  }
+
+  final entries = BytesBuilder();
+  final directory = BytesBuilder();
+  final method = deflate ? 8 : 0;
+  final flags = descriptor ? 8 : 0;
+  for (final MapEntry(:key, :value) in files.entries) {
+    final name = utf8.encode(key);
+    final raw = utf8.encode(value);
+    final data = deflate ? ZLibEncoder(raw: true).convert(raw) : raw;
+    directory
+      ..add(
+        header(
+          46,
+          {8: flags, 10: method, 28: name.length},
+          {0: 0x02014b50, 20: data.length, 24: raw.length, 42: entries.length},
+        ),
+      )
+      ..add(name);
+    // zipalign pads the local header's extra field, which the central
+    // directory does not repeat.
+    entries
+      ..add(
+        header(
+          30,
+          {6: flags, 8: method, 26: name.length, 28: 3},
+          {
+            0: 0x04034b50,
+            18: descriptor ? 0 : data.length,
+            22: descriptor ? 0 : raw.length,
+          },
+        ),
+      )
+      ..add(name)
+      ..add([0, 0, 0])
+      ..add(data);
+    if (descriptor) {
+      entries.add(
+        header(16, {}, {0: 0x08074b50, 8: data.length, 12: raw.length}),
+      );
+    }
+  }
+  final end = header(
+    22,
+    {8: files.length, 10: files.length},
+    {0: 0x06054b50, 12: directory.length, 16: entries.length},
+  );
+  return Uint8List.fromList([
+    ...entries.takeBytes(),
+    ...directory.takeBytes(),
+    ...end,
+  ]);
+}
 
 void main() {
   late FakeSupabase fake;
@@ -733,6 +810,67 @@ supabase_app_distribution:
     expect(fake.manifest('$base/latest.json').minSupportedBuild, 8);
   });
 
+  test('signed in, reads latest.json from the bucket: a CDN that ignores '
+      'cacheNonce cannot lower the floor', () async {
+    const base = 'downloads_app/$folder';
+    publish(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 8,
+        url: 'u',
+        sha256: 's',
+        minSupportedBuild: 8,
+      ),
+    );
+    // The release before that --mandatory one, whatever the query.
+    fake.cached['$base/latest.json'] = utf8.encode(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 7,
+        url: 'u',
+        sha256: 's',
+      ).encode(),
+    );
+    pubspec('name: shop\nversion: 1.0.0+8\n');
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    final latest = fake.manifest('$base/latest.json');
+    expect(latest.build, 9);
+    expect(latest.minSupportedBuild, 8);
+    // The public URL is still read: it tells whether devices can.
+    expect(
+      fake.log,
+      contains('GET /storage/v1/object/public/$base/latest.json'),
+    );
+  });
+
+  test('a policy that hides latest.json from the publisher keeps the public '
+      'copy, and one only the publisher sees stops the publish', () async {
+    const base = 'downloads_app/$folder';
+    publish(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 8,
+        url: 'u',
+        sha256: 's',
+        minSupportedBuild: 8,
+        signingCertSha256: keyA,
+      ),
+    );
+    fake.hidden.add('authenticated/$base/latest.json');
+    pubspec('name: shop\nversion: 1.0.0+9\n');
+    expect(await run(['--notes', 'x'], cert: keyB), 1);
+    expect(err.toString(), contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE'));
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    expect(fake.manifest('$base/latest.json').minSupportedBuild, 8);
+
+    fake.hidden
+      ..clear()
+      ..add('public/$base/latest.json');
+    expect(await run(['--notes', 'x']), 1);
+    expect(err.toString(), contains('devices cannot read'));
+    expect(fake.manifest('$base/latest.json').build, 9);
+  });
+
   test('without latest.json, the newest release.json keeps the signing pin '
       'and the forced update', () async {
     const base = 'downloads_app/$folder';
@@ -833,7 +971,45 @@ supabase_app_distribution:
     expect(err.toString(), contains('The APK is com.example.other'));
   });
 
-  test('without aapt2, stops once a release is out and warns before', () async {
+  test('records the APK package and refuses another one in the same '
+      'folder', () async {
+    const latest = 'downloads_app/$folder/latest.json';
+    // With folder: set, the applicationId is not compared.
+    pubspec(
+      'name: shop\nversion: 1.0.0+3\n'
+      'supabase_app_distribution:\n  folder: $folder\n',
+    );
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    expect(fake.manifest(latest).packageName, folder);
+
+    // A flavor's APK, published to the production folder.
+    expect(await run(['--notes', 'x'], package: '$folder.dev'), 1);
+    expect(
+      err.toString(),
+      contains('The APK is $folder.dev, but the release published'),
+    );
+    expect(fake.manifest(latest).build, 3);
+  });
+
+  test('without aapt2, stops once a release is out or when the APK may not '
+      'carry the build, and warns before', () async {
+    // A first release from a prebuilt APK, per ABI, or a build_command.
+    pubspec();
+    File('${app.path}/old.apk').writeAsBytesSync([1]);
+    expect(await run(['--apk', 'old.apk', '--notes', 'x'], aapt2: false), 1);
+    final split = ['--split-per-abi', '--notes', 'x'];
+    expect(await run(split, aapt2: false, abis: ['arm64-v8a']), 1);
+    pubspec(
+      'name: shop\nversion: 1.0.0+3\n'
+      'supabase_app_distribution:\n  build_command: make apk\n',
+    );
+    expect(await run(['--notes', 'x'], aapt2: false), 1);
+    expect(
+      RegExp('cannot be checked without aapt2').allMatches('$err'),
+      hasLength(3),
+    );
+    expect(fake.objects, isEmpty);
+
     pubspec();
     expect(await run(['--notes', 'x'], aapt2: false), 0, reason: '$err');
     expect(out.toString(), contains('versionCode of the APK was not checked'));
@@ -876,8 +1052,8 @@ supabase_app_distribution:
     expect(fake.objects.keys.where((k) => k.contains('/1.0.0/4/')), isEmpty);
   });
 
-  test('signing_sha256 in pubspec.yaml wins over the published key, and a '
-      'mismatch or malformed pin stops the publish', () async {
+  test('the APK must match both signing_sha256 in pubspec.yaml and the '
+      'published key, and a malformed pin stops the publish', () async {
     const latest = 'downloads_app/$folder/latest.json';
     publish(
       const ReleaseManifest(
@@ -898,22 +1074,44 @@ supabase_app_distribution:
     pubspec(pinned('not-a-sha'));
     expect(await run(['--notes', 'x']), 1);
     expect(err.toString(), contains('signing_sha256 in pubspec.yaml is not'));
+    // Only the pin is stale: nothing to allow.
     pubspec(pinned(keyA));
-    expect(await run(['--notes', 'x'], cert: keyB), 1);
+    expect(
+      await run(['--notes', 'x', '--allow-new-signing-key'], cert: keyB),
+      1,
+    );
+    expect(
+      err.toString(),
+      contains(
+        'signing_sha256 in pubspec.yaml is $keyA, but the APK and the '
+        'installed apps have\n$keyB: set it to that key, or remove it.',
+      ),
+    );
+    // The pin pasted from the refused APK: the fleet still runs keyB.
+    err.clear();
+    expect(await run(['--notes', 'x']), 1);
     expect(
       err.toString(),
       allOf(
-        contains('expected: $keyA (signing_sha256 in pubspec.yaml)'),
-        contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE'),
+        contains('expected: $keyB (the published release, the key installed'),
+        contains('in APK:   $keyA'),
       ),
     );
     expect(fake.objects.keys, [latest]);
     expect(fake.objects[latest], before);
 
+    // Moving the fleet on purpose.
     pubspec(pinned(colons.join(':')));
+    expect(
+      await run(['--notes', 'x', '--allow-new-signing-key']),
+      0,
+      reason: '$err',
+    );
+    expect(fake.manifest(latest).signingCertSha256, keyA);
+    // The pin already has the new key.
+    expect(out.toString(), isNot(contains('Update signing_sha256')));
     expect(await run(['--notes', 'x']), 0, reason: '$err');
     expect(out.toString(), contains('Signing key OK'));
-    expect(fake.manifest(latest).signingCertSha256, keyA);
   });
 
   test('an APK the public URL serves with another size leaves both '
@@ -1047,6 +1245,7 @@ supabase_app_distribution:
   });
 
   group('.env as a Flutter asset', () {
+    const bundled = 'assets/flutter_assets/.env';
     void dotEnv(String text) =>
         File('${app.path}/.env').writeAsStringSync(text);
     void assets(String entries) =>
@@ -1090,13 +1289,99 @@ supabase_app_distribution:
       );
     });
 
+    test('refuses an APK built before that still carries the password in '
+        'its .env, an asset then or still', () async {
+      dotEnv('SUPABASE_ANON_KEY=anon\n');
+      assets('    - .env\n');
+      Future<int> publishApk(List<int> zip, {List<String> extra = const []}) {
+        File('${app.path}/old.apk').writeAsBytesSync(zip);
+        return run(['--apk', 'old.apk', '--notes', 'x', ...extra]);
+      }
+
+      // Built while .env held it, commented out or not.
+      const leaked = {
+        'AndroidManifest.xml': 'x',
+        bundled: 'SUPABASE_ANON_KEY=anon\n# SUPABASE_PUBLISHER_PASSWORD=pw\n',
+      };
+      const leak =
+          'old.apk carries a .env that holds SUPABASE_PUBLISHER_PASSWORD';
+      for (final zip in [
+        zipOf(leaked),
+        zipOf(leaked, deflate: false),
+        zipOf(leaked, descriptor: true),
+      ]) {
+        err.clear();
+        expect(await publishApk(zip), 1);
+        expect(err.toString(), contains(leak));
+      }
+      // .env taken out of the assets since that build.
+      pubspec();
+      err.clear();
+      expect(await publishApk(zipOf(leaked)), 1);
+      expect(err.toString(), contains(leak));
+      expect(fake.objects, isEmpty);
+      // A dry run uploads nothing: it goes on, with a warning.
+      expect(await publishApk(zipOf(leaked), extra: ['--dry-run']), 0);
+      expect(err.toString(), contains('warning: old.apk carries a .env'));
+
+      expect(
+        await publishApk(zipOf({bundled: 'SUPABASE_ANON_KEY=anon\n'})),
+        0,
+        reason: '$err',
+      );
+    });
+
+    test('refuses an APK whose zip directory it cannot read', () async {
+      pubspec();
+      final clean = zipOf({'AndroidManifest.xml': 'x', 'classes.dex': 'y'});
+      final end = clean.length - 22;
+      final size = ByteData.sublistView(
+        clean,
+      ).getUint32(end + 12, Endian.little);
+      Uint8List damaged(int field, int value) {
+        final zip = Uint8List.fromList(clean);
+        ByteData.sublistView(zip).setUint32(end + field, value, Endian.little);
+        return zip;
+      }
+
+      // A comment holding a decoy of the record: the real one states the
+      // comment's length.
+      final leaked = zipOf({bundled: 'SUPABASE_PUBLISHER_PASSWORD=pw\n'});
+      final decoy = ByteData(22)
+        ..setUint32(0, 0x06054b50, Endian.little)
+        ..setUint32(16, 0xffffffff, Endian.little);
+      final commented = Uint8List.fromList([
+        ...leaked,
+        ...decoy.buffer.asUint8List(),
+        ...[0, 0, 0, 0],
+      ]);
+      ByteData.sublistView(
+        commented,
+      ).setUint16(leaked.length - 2, 26, Endian.little);
+
+      const unreadable = 'its zip directory cannot be read';
+      for (final (zip, message) in [
+        (damaged(16, 0xffffffff), unreadable), // ZIP64
+        (damaged(16, clean.length), unreadable), // past the end
+        (damaged(12, size - 1), unreadable), // cut short
+        (commented, 'old.apk carries a .env'),
+      ]) {
+        File('${app.path}/old.apk').writeAsBytesSync(zip);
+        err.clear();
+        expect(await run(['--apk', 'old.apk', '--notes', 'x']), 1);
+        expect(err.toString(), contains(message));
+      }
+      expect(fake.objects, isEmpty);
+    });
+
     test('publishes when .env is not an asset, or holds no password or '
         'secret key', () async {
       dotEnv('SUPABASE_PUBLISHER_PASSWORD=pw\n');
       assets('    - assets/\n    - .env.example\n');
       expect(await run(['--notes', 'x']), 0, reason: '$err');
 
-      dotEnv('SUPABASE_ANON_KEY=anon\nSUPABASE_PUBLISHER_PASSWORD=\n');
+      // A placeholder is no password.
+      dotEnv('SUPABASE_ANON_KEY=anon\nSUPABASE_PUBLISHER_PASSWORD= # in CI\n');
       assets('    - .env\n');
       expect(await run(['--notes', 'y']), 0, reason: '$err');
       expect(builds, hasLength(2));
@@ -1215,12 +1500,13 @@ supabase_app_distribution:
       addBuild('1.0.0', 1, bytes: 512 * 1024);
       addBuild('1.0.0', 2, bytes: 512 * 1024);
       addBuild('1.0.0', 3);
+      addBuild('1.0.0', 4);
       publish(
-        const ReleaseManifest(semver: '1.0.0', build: 3, url: 'u', sha256: 's'),
+        const ReleaseManifest(semver: '1.0.0', build: 4, url: 'u', sha256: 's'),
       );
       final before = fake.objects.keys.toList();
 
-      expect(await run(['prune', '--keep', '1', '--dry-run']), 0);
+      expect(await run(['prune', '--keep', '2', '--dry-run']), 0);
       expect(
         out.toString(),
         allOf(
@@ -1229,19 +1515,19 @@ supabase_app_distribution:
           contains('--dry-run: nothing was deleted'),
         ),
       );
-      expect(await run(['prune', '--keep', '1'], answer: 'n'), 0);
+      expect(await run(['prune', '--keep', '2'], answer: 'n'), 0);
       expect(out.toString(), contains('Nothing was deleted.'));
       // No terminal to answer (CI, a pipe): an error, not a silent success.
-      expect(await run(['prune', '--keep', '1']), 1);
+      expect(await run(['prune', '--keep', '2']), 1);
       expect(err.toString(), contains('pass --yes'));
       expect(fake.objects.keys, before);
       expect(fake.deletes, isEmpty);
 
-      expect(await run(['prune', '--keep', '1'], answer: 'y'), 0);
-      expect(fake.objects.keys, hasLength(3));
+      expect(await run(['prune', '--keep', '2'], answer: 'y'), 0);
+      expect(fake.objects.keys, hasLength(5));
     });
 
-    test('refuses --keep 0, a missing --keep, and --keep without '
+    test('refuses --keep 0 or 1, a missing --keep, and --keep without '
         'prune', () async {
       pubspec();
       addBuild('1.0.0', 1);
@@ -1249,6 +1535,9 @@ supabase_app_distribution:
       expect(err.toString(), contains('--keep needs a positive integer'));
       expect(await run(['prune', '--yes']), 1);
       expect(err.toString(), contains('prune needs --keep'));
+      // As prune_keep: 1, below.
+      expect(await run(['prune', '--keep', '1', '--yes']), 1);
+      expect(err.toString(), contains('--keep must be 2 or more'));
       expect(await run(['--keep', '1']), 64);
       // Devices may hold the previous latest.json for 60 s after a publish.
       pubspec(
@@ -1277,14 +1566,14 @@ supabase_app_distribution:
 
     test('reads latest.json from the bucket, not a stale CDN copy', () async {
       pubspec();
-      for (var b = 11; b <= 13; b++) {
+      for (var b = 10; b <= 13; b++) {
         addBuild('1.0.0', b);
       }
-      // Rolled back to 11 a moment ago; the CDN still serves 13.
+      // Rolled back to 10 a moment ago; the CDN still serves 13.
       publish(
         const ReleaseManifest(
           semver: '1.0.0',
-          build: 11,
+          build: 10,
           url: 'u',
           sha256: 's',
         ),
@@ -1297,9 +1586,9 @@ supabase_app_distribution:
           sha256: 's',
         ).encode(),
       );
-      expect(await run(['prune', '--keep', '1', '--yes']), 0, reason: '$err');
+      expect(await run(['prune', '--keep', '2', '--yes']), 0, reason: '$err');
       expect(fake.deletes, [
-        ['$folder/1.0.0/12/app-release.apk', '$folder/1.0.0/12/release.json'],
+        ['$folder/1.0.0/11/app-release.apk', '$folder/1.0.0/11/release.json'],
       ]);
     });
 
@@ -1390,7 +1679,7 @@ supabase_app_distribution:
 
     test('also keeps the build of a staged rollout', () async {
       pubspec();
-      for (var b = 9; b <= 12; b++) {
+      for (var b = 9; b <= 13; b++) {
         addBuild('1.0.0', b);
       }
       // Rolled back to 9, with 10 rolling out to some devices.
@@ -1406,7 +1695,7 @@ supabase_app_distribution:
           rolloutPercent: 10,
         ).encode(),
       );
-      expect(await run(['prune', '--keep', '1', '--yes']), 0, reason: '$err');
+      expect(await run(['prune', '--keep', '2', '--yes']), 0, reason: '$err');
       expect(fake.deletes, [
         ['$folder/1.0.0/11/app-release.apk', '$folder/1.0.0/11/release.json'],
       ]);
@@ -1423,7 +1712,7 @@ supabase_app_distribution:
         const ReleaseManifest(semver: '1.0.0', build: 3, url: 'u', sha256: 's'),
       );
       fake.deleteReply = '[{"name": "x"}]';
-      expect(await run(['prune', '--keep', '1', '--yes']), 1);
+      expect(await run(['prune', '--keep', '2', '--yes']), 1);
       expect(err.toString(), contains('Storage deleted 1 of the 2 files'));
 
       // A proxy answering 200 with HTML after latest.json moved: exit 0, or
@@ -1436,6 +1725,78 @@ supabase_app_distribution:
       expect(await run(['--notes', 'x']), 0, reason: '$err');
       expect(fake.manifest('$base/latest.json').build, 4);
       expect(out.toString(), contains('warning: prune_keep failed'));
+    });
+
+    test('prune_keep keeps the release latest.json named before the '
+        'publish', () async {
+      pubspec(
+        'name: shop\nversion: 1.0.0+12\n'
+        'supabase_app_distribution:\n  prune_keep: 2\n',
+      );
+      addBuild('1.0.0', 11);
+      addBuild('1.0.0', 12);
+      // A publish that stopped after its APK, above the live release.
+      addBuild('1.0.0', 13, files: ['app-release.apk']);
+      publish(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 12,
+          url: 'u',
+          sha256: 's',
+        ),
+      );
+
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+
+      expect(fake.manifest('$base/latest.json').build, 14);
+      // Devices may still read latest.json -> 12 from the CDN.
+      expect(fake.deletes, [
+        ['$folder/1.0.0/11/app-release.apk', '$folder/1.0.0/11/release.json'],
+      ]);
+      expect(out.toString(), contains('keep    1.0.0/12  (previous release)'));
+    });
+
+    test('prune_keep keeps the staged rollout a publish ends', () async {
+      pubspec(
+        'name: shop\nversion: 1.0.0+3\n'
+        'supabase_app_distribution:\n  prune_keep: 2\n',
+      );
+      addBuild('1.0.0', 10);
+      addBuild('1.0.0', 11);
+      addBuild('1.0.0', 12);
+      // A publish that stopped after its APK.
+      addBuild('1.0.0', 13, files: ['app-release.apk']);
+      publish(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 11,
+          url: 'u',
+          sha256: 's',
+        ),
+      );
+      fake.objects['$base/candidate.json'] = utf8.encode(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 12,
+          url: 'u',
+          sha256: 's',
+          rolloutPercent: 10,
+        ).encode(),
+      );
+
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+
+      expect(fake.manifest('$base/latest.json').build, 14);
+      // Devices in the rollout may still read candidate.json -> 12 from the
+      // CDN for 60 s.
+      expect(fake.deletes, [
+        ['$folder/candidate.json'],
+        ['$folder/1.0.0/10/app-release.apk', '$folder/1.0.0/10/release.json'],
+      ]);
+      expect(
+        out.toString(),
+        contains('keep    1.0.0/12  (previous candidate)'),
+      );
     });
 
     test('prune_keep prunes right after latest.json moves', () async {
@@ -1459,12 +1820,13 @@ supabase_app_distribution:
           '$base/1.0.0/$b/release.json',
         ],
       });
-      // The pointer just written, not a re-read the CDN may serve stale.
+      // Public and signed in before the publish; after it, the pointer just
+      // written, not a re-read the CDN may serve stale.
       expect(
         fake.log.where(
           (l) => l.endsWith('/latest.json') && l.startsWith('GET'),
         ),
-        hasLength(1),
+        hasLength(2),
       );
     });
   });

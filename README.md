@@ -96,7 +96,9 @@ pass them without one. If the app bundles `.env` as an asset (as
 `flutter_dotenv` does), keep the password and the secret key out of it: they
 would ship inside the public APK. Pass them as environment variables instead;
 publishing and `init` refuse to run while `.env` holds either and
-`pubspec.yaml` lists it under `flutter: assets:`.
+`pubspec.yaml` lists it under `flutter: assets:`. With `--no-build` or
+`--apk`, the publisher also reads the `.env` inside the APK, which may predate
+today's.
 
 `SUPABASE_ANON_KEY` takes the project's publishable key (`sb_publishable_...`,
 under Project Settings > API Keys); the legacy `anon` key still works where
@@ -169,7 +171,8 @@ supabase_app_distribution:
 | `folder` | The `applicationId` in `android/app/build.gradle(.kts)` | The app's folder in the bucket. Set it when the publisher cannot read the id: computed, or changed per flavor (`applicationIdSuffix`). |
 | `build_command` | `flutter build apk --release` | Replaces the whole build: flavors, `fvm`, `make apk`, dart-defines. |
 | `apk_path` | `build/app/outputs/flutter-apk/app-release.apk` | Where `build_command` leaves the APK. |
-| `signing_sha256` | The key of the published release | Pins the signing certificate from the first publish on. |
+| `signing_sha256` | Off | Pins the signing certificate from the first publish on. The key of the published release is always checked too. |
+| `split_per_abi` | `false` | Builds and publishes one APK per ABI, as `--split-per-abi`; see [One APK per ABI](docs/publishing.md#one-apk-per-abi). |
 | `prune_keep` | Off | After every publish, deletes all but the newest `n` builds; see [Freeing space](docs/publishing.md#freeing-space). |
 
 The app must read the same place. Without arguments it uses `downloads_app`
@@ -204,7 +207,8 @@ A later release never lowers it: the publisher writes the higher of the
 requested floor and the published one. So a critical fix stays forced when
 you publish an optional release the next day, for every device that has not
 installed it yet. To lower it on purpose, edit `latest.json` in Supabase
-Studio.
+Studio, and upload it with `cache-control: max-age=60` or wait an hour before
+pruning: see [Freeing space](docs/publishing.md#freeing-space).
 
 ## The manifest
 
@@ -227,7 +231,8 @@ Studio.
   "publishedAt": "2026-12-07",
   "notes": "- Fixes the login on slow networks.",
   "minSupportedBuild": 10,
-  "signingCertSha256": "7d37b1..."
+  "signingCertSha256": "7d37b1...",
+  "packageName": "com.example.app"
 }
 ```
 
@@ -239,6 +244,8 @@ Studio.
   optional.
 - `signingCertSha256` lets the next publish refuse an APK signed with another
   key.
+- `packageName` (optional) lets the next publish refuse another app's APK,
+  such as another flavor's, in the same folder.
 - `apks` (optional, written by `--split-per-abi`) has the `url`, `sha256` and
   `sizeBytes` of each ABI's APK, and apps that know it prefer it over the
   top-level fields, which are the `arm64-v8a` APK's. A hand edit changes or

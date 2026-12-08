@@ -91,7 +91,7 @@ Options:
   --no-notify              Send no Realtime notice to the apps that listen
                            for releases (a publish, rollout and promote send
                            one).
-  --keep <n>               prune: how many of the newest builds stay (1 or
+  --keep <n>               prune: how many of the newest builds stay (2 or
                            more).
   --yes                    prune: delete without asking.
   -h, --help               This help.
@@ -106,7 +106,7 @@ Optional, in pubspec.yaml:
   supabase_app_distribution:
     bucket: downloads_app
     folder: com.example.app     # default: the Android applicationId
-    signing_sha256: <sha-256>   # default: the key of the published release
+    signing_sha256: <sha-256>   # the published release's key is checked too
     build_command: flutter build apk --release
     apk_path: build/app/outputs/flutter-apk/app-release.apk
     prune_keep: 5               # prune after every publish (default: off)
@@ -313,9 +313,9 @@ class Publisher {
 
     final storage = Storage(url, app.bucket, out);
     try {
-      var published = await _published(storage, folder);
-      final semver = local.semver;
       if (auth != null) await _signIn(storage, auth, app.settings);
+      var published = await _published(storage, folder, signedIn: auth != null);
+      final semver = local.semver;
 
       // Every build folder counts, not only the one latest.json names: after
       // a rollback, a deleted latest.json or a publish that stopped after
@@ -456,6 +456,14 @@ class Publisher {
           if (auth != null) await _signIn(storage, auth, app.settings);
         }
       }
+      String? package;
+      // Without aapt2 the versionCode goes unchecked: a warning only for the
+      // default build of a first release, which carries the build number.
+      final needsAapt2 =
+          published != null ||
+          !building ||
+          split ||
+          app.config['build_command'] != null;
       final apks =
           <
             ({
@@ -489,14 +497,32 @@ class Publisher {
           );
         }
 
-        await _checkApk(
+        // Recorded for the next publish; each ABI's APK has the same one.
+        package = await _checkApk(
           apk,
           // The APK on disk predates the build a real run would make.
           build: dryRun && building ? null : buildNumber,
           folder: folder,
           folderFromGradle: app.config['folder'] == null,
-          published: published != null,
+          needsAapt2: needsAapt2,
+          publishedPackage: published?.packageName,
         );
+        // An APK built before carries the .env of that day, not today's, and
+        // may predate removing .env from the assets.
+        if (!building) {
+          final text = await readZipText(apk, 'assets/flutter_assets/.env');
+          final secrets = text == null ? const <String>[] : _secretsIn(text);
+          if (secrets.isNotEmpty) {
+            final message =
+                '$apkPath carries a .env that holds ${secrets.join(' and ')}, '
+                'and anyone can\ndownload it from the public bucket. Build the '
+                'APK again (without --no-build or\n--apk), with the line '
+                'deleted from .env or .env out of the assets. If an APK\nwith '
+                'it is already out, change the password or secret key too.';
+            if (!dryRun) throw PublishException(message);
+            err.writeln('warning: $message');
+          }
+        }
         apks.add((
           abi: abi,
           path: apkPath,
@@ -534,6 +560,7 @@ class Publisher {
         notes: notes,
         minSupportedBuild: minSupported,
         signingCertSha256: top.cert,
+        packageName: package,
         apks: {
           for (final a in apks)
             ?a.abi: (
@@ -642,6 +669,10 @@ class Publisher {
             dryRun: false,
             ask: false,
             written: {pointer: pointerJson},
+            previous: {
+              'previous release': ?published,
+              'previous candidate': ?candidate,
+            },
           );
           // Anything: an exit code now would make CI publish build + 1.
         } catch (e) {
@@ -687,12 +718,34 @@ class Publisher {
 
   /// The published manifest, or `null` before the first release.
   ///
+  /// Read through the public URL, which fails on a bucket the devices cannot
+  /// read; with [signedIn], the content then comes from the bucket itself.
+  ///
   /// Unlike the scripts this replaces, an unreadable latest.json stops the
   /// publish instead of only warning: it now carries the build number to
   /// raise and the signing key to check.
-  Future<ReleaseManifest?> _published(Storage storage, String folder) async {
+  Future<ReleaseManifest?> _published(
+    Storage storage,
+    String folder, {
+    bool signedIn = false,
+  }) async {
     final path = StorageLayout.latest(folder);
-    final text = await storage.readPublic(path);
+    var text = await storage.readPublic(path);
+    // A CDN may keep the previous one past cacheNonce, and with it the floor
+    // and the signing key a publish a moment ago raised.
+    if (signedIn) {
+      final stored = await storage.readPublic(path, signedIn: true);
+      if (text == null && stored != null) {
+        throw PublishException(
+          '${storage.publicUrl(path)} answers 404, but the bucket holds it: '
+          'devices cannot read\nit. Make the bucket public (Supabase Studio, '
+          'Storage, bucket settings); right after\nthe first publish, the CDN '
+          'may still hold its 404 for a minute: run again.',
+        );
+      }
+      // A policy that hides it from the publisher leaves the public copy.
+      text = stored ?? text;
+    }
     if (text == null) {
       out.writeln(
         'No release in ${storage.bucket}/$folder yet: first publish.',
@@ -759,12 +812,13 @@ class Publisher {
       storage.useServiceRole(settings['SUPABASE_SERVICE_ROLE_KEY']!);
       // A publishable key here passes the gateway, and RLS then hides the
       // bucket: the listing answers [] and only the upload, after the build,
-      // fails. A missing bucket already failed reading latest.json.
+      // fails.
       if (await storage.bucketIsPublic() == null) {
         throw PublishException(
           'SUPABASE_SERVICE_ROLE_KEY cannot see bucket "${storage.bucket}": '
           'it does not exist, or the key is\nthe publishable/anon key, not '
-          'the secret key (sb_secret_…).',
+          'the secret key (sb_secret_…). To create the bucket, run\n'
+          '`dart run supabase_app_distribution init`.',
         );
       }
       return;
@@ -795,14 +849,16 @@ class Publisher {
     }
   }
 
-  /// Refuses an APK whose versionCode is not [build] (null: not checked) or,
-  /// with [folderFromGradle], whose package is not [folder].
-  Future<void> _checkApk(
+  /// Refuses an APK whose versionCode is not [build] (null: not checked),
+  /// whose package is not [publishedPackage] or, with [folderFromGradle], not
+  /// [folder]. Returns the package, or `null` when aapt2 cannot run.
+  Future<String?> _checkApk(
     File apk, {
     required int? build,
     required String folder,
     required bool folderFromGradle,
-    required bool published,
+    required bool needsAapt2,
+    required String? publishedPackage,
   }) async {
     final ({String package, int versionCode}) badging;
     try {
@@ -810,10 +866,11 @@ class Publisher {
           await (_apkBadging?.call(apk) ??
               readApkBadging(apk, appRoot: root, environment: environment));
     } on BuildToolUnavailable catch (e) {
-      // As for the signing key: once devices run a release, a wrong
-      // versionCode would re-offer the update forever, so stop; before the
-      // first release there is no one to strand, so warn.
-      if (published) {
+      // A wrong versionCode re-offers the update forever once devices run a
+      // release, and on a first one (a prebuilt APK, per ABI without the -P
+      // flag, a build_command's own number) makes the devices installed from
+      // it skip every build up to it: stop.
+      if (needsAapt2) {
         throw PublishException(
           '${e.message}\n\nThe versionCode of the APK cannot be checked '
           'without aapt2, so nothing was published.',
@@ -822,33 +879,38 @@ class Publisher {
       out.writeln(
         'warning: ${e.message}\nThe versionCode of the APK was not checked.',
       );
-      return;
+      return null;
     }
     final problem = explainApkMismatch(
       badging: badging,
       build: build,
       folder: folder,
       folderFromGradle: folderFromGradle,
+      publishedPackage: publishedPackage,
     );
     if (problem != null) throw PublishException('${apk.path}:\n$problem');
     out.writeln('APK ${badging.package}, versionCode ${badging.versionCode}.');
+    return badging.package;
   }
 
   /// The signing key to record in the manifest, after refusing one that
-  /// differs from the pinned key.
+  /// differs from either pinned key.
   Future<String?> _checkSigning(
     File apk,
     String? configured,
     ReleaseManifest? published, {
     required bool allowNewKey,
   }) async {
-    final pinSource = configured != null
-        ? 'signing_sha256 in pubspec.yaml'
-        : 'the published latest.json';
-    final pin = configured != null
-        ? normalizeFingerprint(configured)
-        : published?.signingCertSha256;
-    if (configured != null && pin!.length != 64) {
+    final fleet = published?.signingCertSha256;
+    final pin = configured == null ? null : normalizeFingerprint(configured);
+    // Source to key. Both hold: a pin in pubspec.yaml pasted from a refused
+    // APK (or the debug key) must not override the key installed apps have,
+    // which comes first, as the one Android compares.
+    final pins = {
+      'the published release, the key installed apps have': ?fleet,
+      'signing_sha256 in pubspec.yaml': ?pin,
+    };
+    if (pin != null && pin.length != 64) {
       throw const PublishException(
         'signing_sha256 in pubspec.yaml is not a SHA-256 (64 hex digits, '
         'colons allowed).',
@@ -863,10 +925,11 @@ class Publisher {
       // With a pin, an unchecked key could break every installed app with no
       // remote fix: stop. Without one there is nothing to compare yet, so
       // warn and let the next publish that can run apksigner record the key.
-      if (pin != null) {
+      if (pins.isNotEmpty) {
         throw PublishException(
-          '${e.message}\n\nThe signing key is pinned ($pinSource) and cannot '
-          'be checked without apksigner, so nothing was published.',
+          '${e.message}\n\nThe signing key is pinned '
+          '(${pins.keys.join('; ')}) and cannot be checked without '
+          'apksigner, so nothing was published.',
         );
       }
       out.writeln(
@@ -875,17 +938,27 @@ class Publisher {
       );
       return null;
     }
-    if (pin == null) {
+    if (pins.isEmpty) {
       out.writeln(
         'Signing key $cert recorded: later publishes refuse another.',
       );
       return cert;
     }
-    final mismatch = explainSigningMismatch(
-      pinned: pin,
-      found: cert,
-      pinSource: pinSource,
-    );
+    final found = normalizeFingerprint(cert);
+    // Only the pin is stale: the fleet keeps its key, nothing to allow.
+    if (pin != null &&
+        pin != found &&
+        fleet != null &&
+        normalizeFingerprint(fleet) == found) {
+      throw PublishException(
+        'signing_sha256 in pubspec.yaml is $pin, but the APK and the '
+        'installed apps have\n$found: set it to that key, or remove it.',
+      );
+    }
+    final mismatch = [
+      for (final MapEntry(key: source, value: key) in pins.entries)
+        ?explainSigningMismatch(pinned: key, found: cert, pinSource: source),
+    ].firstOrNull;
     if (mismatch == null) {
       out.writeln('Signing key OK (${cert.substring(0, 16)}…).');
     } else if (!allowNewKey) {
@@ -894,7 +967,7 @@ class Publisher {
       out.writeln(
         'warning: --allow-new-signing-key: publishing key $cert; apps signed '
         'with the old key must be uninstalled and reinstalled by hand.'
-        '${configured != null ? '\nUpdate signing_sha256 in pubspec.yaml.' : ''}',
+        '${pin != null && pin != found ? '\nUpdate signing_sha256 in pubspec.yaml.' : ''}',
       );
     }
     return cert;
@@ -923,6 +996,13 @@ class Publisher {
     if (keep == null) {
       throw const PublishException(
         'prune needs --keep <n>: how many of the newest builds stay.',
+      );
+    }
+    if (keep == 1) {
+      throw const PublishException(
+        '--keep must be 2 or more: devices may read the previous latest.json '
+        'from the CDN for up to 60 s after a publish, and its build must '
+        'still be there.',
       );
     }
     final app = _loadApp(options);
@@ -970,7 +1050,8 @@ class Publisher {
   }
 
   /// Deletes every `<semver>/<build>/` folder of [folder] but the newest
-  /// [keep] and the ones a pointer names, each folder's files in one request.
+  /// [keep] and the ones a pointer, or a [previous] one, names, each folder's
+  /// files in one request.
   Future<void> _prune(
     Storage storage,
     String folder,
@@ -978,6 +1059,7 @@ class Publisher {
     required bool dryRun,
     required bool ask,
     Map<String, String> written = const {},
+    Map<String, ReleaseManifest> previous = const {},
   }) async {
     // Where devices may be sent next.
     final pointers = [
@@ -985,6 +1067,10 @@ class Publisher {
       StorageLayout.candidate(folder),
     ];
     final pinned = <String, String>{};
+    // The pointers before a publish: the CDN may serve them for 60 s more,
+    // and after a rollback the previous latest.json was the live one, below
+    // newer folders.
+    final manifests = {...previous};
     for (final pointer in pointers) {
       // The pointer a publish just [written]; otherwise the bucket's: the CDN
       // may still serve the one before a rollback, and its build would go.
@@ -1008,7 +1094,9 @@ class Publisher {
           '(${e.message}), so nothing was deleted.',
         );
       }
-      final name = pointer.split('/').last;
+      manifests[pointer.split('/').last] = manifest;
+    }
+    for (final MapEntry(key: name, value: manifest) in manifests.entries) {
       pinned['${manifest.semver}/${manifest.build}'] = name;
       // And the folders its URLs name, per-ABI APKs included, should a hand
       // edit make them differ.
@@ -1363,22 +1451,9 @@ Next:
         : const <String, String>{};
     // Publish and init refuse. Link, prune and a dry run upload no APK, so
     // they only warn: prune must stay free to delete builds that carry a key.
-    // Commented lines count: the APK carries the whole file.
-    final shipped = dotEnv.existsSync()
-        ? parseDotEnv(
-            dotEnv.readAsStringSync().replaceAll(
-              RegExp(r'^[ \t]*#+', multiLine: true),
-              '',
-            ),
-          )
-        : const <String, String>{};
-    final secrets = [
-      for (final key in const [
-        'SUPABASE_PUBLISHER_PASSWORD',
-        'SUPABASE_SERVICE_ROLE_KEY',
-      ])
-        if ((shipped[key] ?? '').isNotEmpty) key,
-    ];
+    final secrets = dotEnv.existsSync()
+        ? _secretsIn(dotEnv.readAsStringSync())
+        : const <String>[];
     // Valid YAML: readPubspecOptions has refused anything else.
     final doc = secrets.isEmpty ? null : loadYaml(pubspec);
     final flutter = doc is Map<Object?, Object?> ? doc['flutter'] : null;
@@ -1514,6 +1589,21 @@ void _checkName(String value, String what, {required bool allowSlash}) {
       '${allowSlash ? ' (and "/" between parts)' : ''}.',
     );
   }
+}
+
+// The secrets in the text of a .env, commented lines included: the APK
+// carries the whole file.
+List<String> _secretsIn(String dotEnv) {
+  final shipped = parseDotEnv(
+    dotEnv.replaceAll(RegExp(r'^[ \t]*#+', multiLine: true), ''),
+  );
+  return [
+    for (final key in const [
+      'SUPABASE_PUBLISHER_PASSWORD',
+      'SUPABASE_SERVICE_ROLE_KEY',
+    ])
+      if ((shipped[key] ?? '').isNotEmpty) key,
+  ];
 }
 
 int? _positiveInt(String? text, String option) {

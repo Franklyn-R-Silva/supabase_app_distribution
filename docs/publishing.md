@@ -58,21 +58,27 @@ configuration file are required.
 
 In this order, and each step stops the publish when it fails:
 
-1. Reads `latest.json` of the app's folder through its public URL, the same
-   address the app polls, with a `cacheNonce` query that gets past the CDN's
-   copy of up to 60 s (none yet means this is the first release). The query
-   is documented for the Smart CDN; on the Free plan's CDN the query string
-   is part of the cache key in practice, but this isn't documented.
-2. Signs in and checks the publisher rights (with the secret key, that it
+1. Signs in and checks the publisher rights (with the secret key, that it
    sees the bucket: a publishable key there would not), so a missing grant
    or a wrong key fails before the build, not halfway through the upload.
+2. Reads `latest.json` of the app's folder through its public URL, the same
+   address the app polls, so a bucket the devices cannot read stops here
+   (none yet means this is the first release). Then it reads it again from
+   the bucket, signed in: the CDN may serve the previous copy for up to 60 s,
+   and the build number, the forced-update floor and the signing key must
+   come from the current one. A `latest.json` the bucket holds but the
+   public URL does not serve stops the publish: devices could not read it.
+   A `--dry-run` without credentials reads only the public URL, with a
+   `cacheNonce` query that gets past the CDN; that query is documented for
+   the Smart CDN only.
 3. Lists the app's build folders, settles the version (see below) and finds
    the release notes.
 4. Writes the new build number to `pubspec.yaml` if it changed, and builds:
    `flutter build apk --release`, or your `build_command`.
 5. Checks the APK with `aapt2`: its versionCode must be the build being
-   published, and, when the folder is the default, its package must be the
-   `applicationId`. Then checks its signing key (see below).
+   published, and its package must be the one the published release
+   recorded and, when the folder is the default, the `applicationId`. Then
+   checks its signing key (see below).
 6. Uploads `<folder>/<semver>/<build>/app-release.apk` (in 6 MB resumable
    chunks above 6 MB), or one `app-<abi>-release.apk` per ABI with
    `--split-per-abi`, and reads it back through its public URL to confirm the
@@ -165,7 +171,7 @@ All optional, under one section:
 supabase_app_distribution:
   bucket: downloads_app            # default: downloads_app
   folder: com.example.app          # default: the Android applicationId
-  signing_sha256: "AB:CD:EF:…"     # default: the key of the published release
+  signing_sha256: "AB:CD:EF:…"     # the published release's key is checked too
   build_command: fvm flutter build apk --release --flavor prod
   apk_path: build/app/outputs/flutter-apk/app-prod-release.apk
   prune_keep: 3                    # default: off
@@ -261,8 +267,10 @@ never the semver: as text, `1.9.0` comes after `1.10.0`.
   `--build-number` is refused: devices would install it, still report the old
   build, and be offered the same update forever. This reads the APK with
   `aapt2` from the Android SDK build-tools, next to `apksigner`. Without
-  `aapt2` the publish stops once a release is out, and only warns before the
-  first one.
+  `aapt2` the publish stops once a release is out, and also on the first one
+  when the APK may not carry the build number: `--apk`, `--no-build`,
+  `--split-per-abi` or a `build_command`. Only the default build of a first
+  release goes on, with a warning.
 
 ## Signing key
 
@@ -273,11 +281,13 @@ back to the debug key because the release keystore was missing.
 
 So the publisher reads the APK's certificate with `apksigner` (from the Android
 SDK build-tools, found through `ANDROID_HOME`, `ANDROID_SDK_ROOT` or
-`android/local.properties`) and compares it with the pin: `signing_sha256` in
-`pubspec.yaml` if set, otherwise `signingCertSha256` of the published release.
-The first release records its key. A different key is refused unless you pass
+`android/local.properties`) and compares it with both pins: `signingCertSha256`
+of the published release, the key the installed apps have, and
+`signing_sha256` in `pubspec.yaml` when set. The first release records its
+key. An APK that differs from either is refused unless you pass
 `--allow-new-signing-key`, which you should only do when every device is being
-moved to a new key on purpose.
+moved to a new key on purpose: a `signing_sha256` copied from the refused APK
+does not let it through.
 
 If `apksigner` cannot run (no SDK, no Java) and a key is pinned, the publish
 stops: an unchecked key could break every installed app. Before any key is
@@ -351,7 +361,8 @@ without them tells no one why to install it.
 `--min-build <n>` sets it to `n`. Apps below it must update before they can be
 used. The published value is never lowered by a later publish, so a forced
 update survives the optional releases that follow it. To lower it on purpose,
-edit `latest.json` in Supabase Studio.
+edit `latest.json` in Supabase Studio, minding its cache (see
+[Freeing space](#freeing-space)).
 
 ## In CI
 
@@ -413,8 +424,26 @@ dart run supabase_app_distribution prune --keep 3 --yes      # no question, for 
 - Every other `<semver>/<build>/` folder goes whole: its APKs and its
   `release.json` in one request. Folders with other names, `latest.json` and
   the folders of other apps are never touched.
-- `--keep 0` is refused. Keep at least 2: a device that read `latest.json`
-  just before a publish then downloads the build it was told about.
+- `--keep 0` and `--keep 1` are refused: a device that read `latest.json`
+  just before a publish must still find the build it was told about. For the
+  same reason, the prune `prune_keep` runs after a publish always keeps the
+  builds `latest.json` and `candidate.json` named before it, even below a
+  partial or rolled-back build. A manual `prune` does not know them: run it
+  at least 60 s after a publish, once the CDN serves the new pointers.
+- A `latest.json` edited by hand in Supabase Studio (a rollback, a lowered
+  floor) gets Studio's cache of one hour, not the publisher's 60 s, so the
+  CDN may send devices to the build it named before for that long. Wait an
+  hour before pruning, or upload the edited file with a short cache:
+
+  ```sh
+  curl -X POST "$SUPABASE_URL/storage/v1/object/downloads_app/com.example.app/latest.json" \
+    -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+    -H "x-upsert: true" -H "cache-control: max-age=60" \
+    -H "content-type: application/json" --data-binary @latest.json
+  ```
+
+  With a legacy `service_role` key, also pass
+  `-H "authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY"`.
 - It needs the credentials of a publish, even with `--dry-run`: only
   publishers may list the bucket. Without a terminal to ask (CI) it needs
   `--yes`.

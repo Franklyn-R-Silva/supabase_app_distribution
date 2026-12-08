@@ -47,9 +47,10 @@ A device that installs the bridge runs the new updater from its next start.
 
   With or without colons, any case: it is the same fingerprint.
 - **Find the highest build number the old script published.** The new
-  publisher only knows what it published itself, so `+N` in `pubspec.yaml`
-  must already be above that number. Android refuses an update whose build
-  is not higher.
+  publisher goes above `latest.json` and every `<semver>/<build>/` folder of
+  its own folder, but not above builds the old script kept elsewhere or under
+  other names, so `+N` in `pubspec.yaml` must already be above that number.
+  Android refuses an update whose build is not higher.
 
 ## Choose the bucket and folder
 
@@ -152,8 +153,9 @@ dart run supabase_app_distribution --apk path/to/bridge.apk --notes "..."
 Use the very file from step 2; do not build it again. The version comes from
 `pubspec.yaml`, and the notes from `--notes` or `CHANGELOG.md`, as in any
 publish. The publisher refuses the APK if its versionCode is not the `+N` of
-`pubspec.yaml`. If the old script set the build number another way (such as
-`--build-number`), set `+N` to the bridge's versionCode first. This writes the first
+`pubspec.yaml`, and stops if `aapt2`, which reads it, is not found. If the
+old script set the build number another way (such as `--build-number`), set
+`+N` to the bridge's versionCode first. This writes the first
 `latest.json` in the new place and records the signing key for every later
 publish. Devices on the bridge now find their own build there, so they are
 up to date.

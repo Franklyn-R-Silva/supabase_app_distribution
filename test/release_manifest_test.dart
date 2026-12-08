@@ -59,6 +59,20 @@ void main() {
     );
   });
 
+  test('reads packageName, and skips fields it does not know, as 0.1.x '
+      'apps do', () {
+    final m = ReleaseManifest.fromJson({
+      ...manifest.toJson(),
+      'packageName': 'com.acme.app',
+      'addedLater': {'any': 'shape'},
+    });
+    expect(m.packageName, 'com.acme.app');
+    expect(m.build, 12);
+    expect(ReleaseManifest.decode(m.encode()).toJson(), m.toJson());
+    // Absent, not null, when unknown: older manifests stay as they were.
+    expect(manifest.toJson(), isNot(contains('packageName')));
+  });
+
   test('accepts a build typed as text by a hand edit', () {
     final m = ReleaseManifest.fromJson({
       'semver': '1.0.0',
