@@ -109,7 +109,7 @@ void main() {
         () => (distribution ?? SupabaseAppDistribution(supabase))
             .checkForUpdate(),
         () => MockClient((request) async {
-          asked = request.url;
+          asked ??= request.url;
           return respond();
         }),
       );
@@ -309,6 +309,115 @@ void main() {
         // Mirrored as is: the publisher never lowers the floor itself.
         await check(() => http.Response(_release(build: 10).encode(), 200));
         await expectLater(check(offline), failsOnNetwork());
+      });
+    });
+
+    group('staged rollout', () {
+      const notFound = '{"statusCode":"404","error":"not_found"}';
+      File idFile() =>
+          File('${noBackup.path}/supabase_app_distribution_install_id');
+      ReleaseManifest candidate({int build = 9, int percent = 50}) {
+        final json = _release(build: build).toJson();
+        return ReleaseManifest.fromJson({...json, 'rolloutPercent': percent});
+      }
+
+      // An install id in (or out of) the group of [candidate].
+      String id({required bool inGroup}) {
+        for (var i = 0; ; i++) {
+          final id = '$i'.padLeft(32, '0');
+          if (candidate().isInRollout(id) == inGroup) return id;
+        }
+      }
+
+      // Answers latest.json and candidate.json; a missing one is not found.
+      Future<ReleaseManifest?> checkBoth({
+        ReleaseManifest? latest,
+        http.Response? candidateAnswer,
+      }) => http.runWithClient(
+        () => SupabaseAppDistribution(supabase).checkForUpdate(),
+        () => MockClient((request) async {
+          if (request.url.path.endsWith('/candidate.json')) {
+            return candidateAnswer ?? http.Response(notFound, 400);
+          }
+          return latest == null
+              ? http.Response(notFound, 400)
+              : http.Response(latest.encode(), 200);
+        }),
+      );
+
+      test('a device in the group gets the candidate, one outside gets '
+          'latest.json', () async {
+        final answer = http.Response(candidate().encode(), 200);
+        idFile().writeAsStringSync(id(inGroup: true));
+        final inside = await checkBoth(
+          latest: _release(),
+          candidateAnswer: answer,
+        );
+        expect(inside?.build, 9);
+        expect(inside?.rolloutPercent, 50);
+
+        idFile().writeAsStringSync(id(inGroup: false));
+        final outside = await checkBoth(
+          latest: _release(),
+          candidateAnswer: answer,
+        );
+        expect(outside?.build, 8);
+        // Before any latest.json, the candidate alone.
+        expect(await checkBoth(candidateAnswer: answer), isNull);
+        idFile().writeAsStringSync(id(inGroup: true));
+        expect((await checkBoth(candidateAnswer: answer))?.build, 9);
+      });
+
+      test('the install id is made once, in the files kept out of '
+          'backups', () async {
+        final answer = http.Response(candidate().encode(), 200);
+        await checkBoth(latest: _release(), candidateAnswer: answer);
+        final first = idFile().readAsStringSync();
+        expect(first, matches(RegExp(r'^[0-9a-f]{32}$')));
+        final offered = await checkBoth(
+          latest: _release(),
+          candidateAnswer: answer,
+        );
+        expect(idFile().readAsStringSync(), first);
+        expect(offered?.build, candidate().isInRollout(first) ? 9 : 8);
+        expect(cache.listSync().where((f) => f.path.contains('_id')), isEmpty);
+
+        // Garbage, such as a cut write, is replaced.
+        idFile().writeAsStringSync('xyz');
+        await checkBoth(latest: _release(), candidateAnswer: answer);
+        expect(idFile().readAsStringSync(), isNot(anyOf('xyz', first)));
+      });
+
+      test('a candidate that is not above latest.json, or that cannot be '
+          'read, leaves latest.json', () async {
+        // At 100% every install is in the group.
+        for (final answer in [
+          http.Response(candidate(build: 8, percent: 100).encode(), 200),
+          http.Response('<html></html>', 200),
+          http.Response('', 500),
+          // Without a percentage, no device.
+          http.Response(_release(build: 9).encode(), 200),
+        ]) {
+          final release = await checkBoth(
+            latest: _release(),
+            candidateAnswer: answer,
+          );
+          expect(release?.build, 8, reason: answer.body);
+        }
+      });
+
+      test('a forced update offline comes from latest.json only', () async {
+        final forced = _release(minSupportedBuild: 8);
+        final online = await checkBoth(
+          latest: forced,
+          candidateAnswer: http.Response(candidate(percent: 100).encode(), 200),
+        );
+        expect(online?.build, 9);
+        final (offline, _) = await check(
+          () => throw http.ClientException('offline'),
+        );
+        expect(offline?.build, 8);
+        expect(offline?.isRequiredFor(7), isTrue);
       });
     });
 

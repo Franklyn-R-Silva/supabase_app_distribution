@@ -28,7 +28,25 @@ const _flags = {
   '--split-per-abi',
   '--help',
 };
-const _options = {'--apk', '--notes', '--min-build', '--bucket', '--keep'};
+const _options = {
+  '--apk',
+  '--notes',
+  '--min-build',
+  '--bucket',
+  '--keep',
+  '--rollout',
+};
+
+// What each command takes besides --help and --bucket.
+const _commands = {
+  'init': <String>{},
+  'link': <String>{},
+  'prune': {'--dry-run', '--yes', '--keep'},
+  // `rollout 50` is read as --rollout 50.
+  'rollout': {'--dry-run', '--rollout'},
+  'promote': {'--dry-run'},
+  'halt': {'--dry-run'},
+};
 
 /// The usage printed by `--help`.
 const String usage = '''
@@ -42,6 +60,14 @@ Usage, from the root of the Flutter app:
                                                  builds and the one latest.json
                                                  points at
   dart run supabase_app_distribution link        print the published APK's link
+  dart run supabase_app_distribution rollout <percent> [--dry-run]
+                                                 raise the staged rollout
+  dart run supabase_app_distribution promote [--dry-run]
+                                                 give it to every device (as
+                                                 rollout 100)
+  dart run supabase_app_distribution halt [--dry-run]
+                                                 stop it; devices that
+                                                 installed it keep it
 
 Options:
   --dry-run                Check and print everything; build, edit and upload
@@ -53,6 +79,9 @@ Options:
   --mandatory              Every older build must update (minSupportedBuild =
                            this build).
   --min-build <n>          Builds below n must update.
+  --rollout <percent>      Staged rollout: only this share of devices (1-99)
+                           gets the release, through candidate.json;
+                           latest.json stays.
   --bucket <name>          Storage bucket (default: downloads_app).
   --allow-new-signing-key  Publish an APK signed with another key: every
                            installed app has to be reinstalled by hand.
@@ -94,10 +123,13 @@ parseArguments(List<String> args) {
     if (arg == '-h') {
       flags.add('--help');
     } else if (!arg.startsWith('--')) {
-      if (command != null || !const {'init', 'link', 'prune'}.contains(arg)) {
+      if (command == 'rollout' && !options.containsKey('--rollout')) {
+        options['--rollout'] = arg;
+      } else if (command != null || !_commands.containsKey(arg)) {
         throw FormatException('Unexpected argument "$arg".');
+      } else {
+        command = arg;
       }
-      command = arg;
     } else {
       final eq = arg.indexOf('=');
       final name = eq < 0 ? arg : arg.substring(0, eq);
@@ -114,24 +146,13 @@ parseArguments(List<String> args) {
       }
     }
   }
-  if (command != null && command != 'prune') {
-    final extra = [
-      ...flags.where((f) => f != '--help'),
-      ...options.keys.where((o) => o != '--bucket'),
-    ];
+  if (command != null) {
+    final allowed = {'--help', '--bucket', ..._commands[command]!};
+    final extra = {...flags, ...options.keys}.difference(allowed);
     if (extra.isNotEmpty) {
       throw FormatException('$command does not take ${extra.join(', ')}.');
     }
-  }
-  if (command == 'prune') {
-    final extra = [
-      ...flags.where((f) => !{'--help', '--dry-run', '--yes'}.contains(f)),
-      ...options.keys.where((o) => o != '--bucket' && o != '--keep'),
-    ];
-    if (extra.isNotEmpty) {
-      throw FormatException('prune does not take ${extra.join(', ')}.');
-    }
-  } else if (command == null) {
+  } else {
     // `--keep 3` without `prune` must not build and publish.
     final extra = [
       ...flags,
@@ -140,13 +161,21 @@ parseArguments(List<String> args) {
     if (extra.isNotEmpty) {
       throw FormatException('${extra.join(', ')} only go with prune.');
     }
+    if (options.containsKey('--rollout') &&
+        (flags.contains('--mandatory') || options.containsKey('--min-build'))) {
+      throw const FormatException(
+        '--rollout does not go with --mandatory or --min-build: a required '
+        'update has to reach every device, so publish it without --rollout.',
+      );
+    }
   }
   return (command: command, flags: flags, options: options);
 }
 
 /// `dart run supabase_app_distribution`: publishes the app at [root], sets it
-/// up with `init`, deletes old builds with `prune`, or prints the install
-/// link with `link`.
+/// up with `init`, deletes old builds with `prune`, prints the install link
+/// with `link`, or raises, promotes or halts a staged rollout with `rollout`,
+/// `promote` and `halt`.
 class Publisher {
   /// A publisher for the app at [root] (default: the current directory).
   ///
@@ -216,6 +245,8 @@ class Publisher {
         await _pruneCommand(parsed.flags, parsed.options);
       } else if (parsed.command == 'link') {
         await _link(parsed.options);
+      } else if (parsed.command != null) {
+        await _rollout(parsed.command!, parsed.flags, parsed.options);
       } else {
         await _publish(parsed.flags, parsed.options);
       }
@@ -255,6 +286,18 @@ class Publisher {
     }
     final local = readPubspecVersion(app.pubspec);
     final minBuild = _positiveInt(options['--min-build'], '--min-build');
+    final rollout = _positiveInt(options['--rollout'], '--rollout');
+    if (rollout != null && rollout > 99) {
+      throw const PublishException(
+        '--rollout takes 1 to 99: at 100 every device gets it, so publish '
+        'without --rollout.',
+      );
+    }
+    // Where this publish sends devices: everyone, or a staged rollout.
+    final pointer = rollout == null
+        ? StorageLayout.latest(folder)
+        : StorageLayout.candidate(folder);
+    final pointerName = pointer.split('/').last;
     final pruneKeep = _positiveInt(app.config['prune_keep'], 'prune_keep');
     if (pruneKeep == 1) {
       throw const PublishException(
@@ -292,6 +335,17 @@ class Publisher {
         }
         out.writeln('Going by $path, the newest release.json.');
         break;
+      }
+      // A staged rollout this publish replaces (with --rollout) or ends: its
+      // build is below this one.
+      final candidate = auth == null
+          ? null
+          : await _manifest(storage, StorageLayout.candidate(folder));
+      if (candidate != null) {
+        out.writeln(
+          'This publish ${rollout == null ? 'ends' : 'replaces'} the staged '
+          'rollout of ${candidate.version} (at ${candidate.rolloutPercent}%).',
+        );
       }
       final floor = newest != null && newest.build > (published?.build ?? 0)
           ? (build: newest.build, version: newest.path.replaceFirst('/', '+'))
@@ -486,6 +540,7 @@ class Publisher {
         },
       );
       final json = manifest.encode();
+      final pointerJson = _atPercent(manifest, rollout).encode();
       out.writeln('version  ${manifest.version}');
       for (final a in apks) {
         out
@@ -496,7 +551,7 @@ class Publisher {
       out
         ..writeln(
           '${StorageLayout.release(folder, semver, buildNumber)} and '
-          '${StorageLayout.latest(folder)}:',
+          '$pointer${rollout == null ? '' : ' (plus "rolloutPercent": $rollout)'}:',
         )
         ..writeln(json.trimRight().split('\n').map((l) => '  $l').join('\n'));
       if (dryRun) {
@@ -504,6 +559,9 @@ class Publisher {
           out.writeln(
             'prune_keep: would then keep the newest $pruneKeep builds.',
           );
+        }
+        if (candidate != null && rollout == null) {
+          out.writeln('Would then delete candidate.json.');
         }
         out.writeln('--dry-run: nothing was built, edited or uploaded.');
         return;
@@ -532,25 +590,42 @@ class Publisher {
       if (rival != null) {
         throw PublishException(
           'Another publish uploaded ${rival.path} while this one ran, so '
-          'latest.json was NOT moved to\n$ours. Publish one at a time (in CI, '
+          '$pointerName was NOT moved to\n$ours. Publish one at a time (in CI, '
           'a `concurrency:` group). To ship this code anyway,\nrun again '
           'without --no-build or --apk: the build number then goes above it.',
         );
       }
       // The pointer goes LAST: it is what sends the whole fleet after a file.
       await storage.uploadText(
-        StorageLayout.latest(folder),
-        json,
+        pointer,
+        pointerJson,
         'application/json',
         overwrite: true,
       );
       out
-        ..writeln('Published ${manifest.version}.')
-        ..writeln('  ${manifest.url}')
         ..writeln(
-          '  ${storage.publicUrl(StorageLayout.latest(folder))}   '
-          '<- what the app polls',
+          'Published ${manifest.version}'
+          '${rollout == null ? '' : ' to $rollout% of devices'}.',
+        )
+        ..writeln('  ${manifest.url}')
+        ..writeln('  ${storage.publicUrl(pointer)}   <- what the app polls');
+      if (rollout != null) {
+        out.writeln(
+          'Raise it with `dart run supabase_app_distribution rollout <percent>`'
+          ', give it to every\ndevice with `promote`, or stop it with `halt`.',
         );
+      } else if (candidate != null) {
+        // The release is out: a stale candidate is below it, so apps skip it.
+        try {
+          await storage.delete([StorageLayout.candidate(folder)]);
+          out.writeln('Deleted candidate.json (${candidate.version}).');
+        } on PublishException catch (e) {
+          out.writeln(
+            'warning: candidate.json was not deleted: ${e.message}\nApps '
+            'skip it, as it is below latest.json; `halt` deletes it.',
+          );
+        }
+      }
       if (pruneKeep != null) {
         // The release is out whatever happens here: a failed prune only warns.
         try {
@@ -560,7 +635,7 @@ class Publisher {
             pruneKeep,
             dryRun: false,
             ask: false,
-            published: json,
+            written: {pointer: pointerJson},
           );
           // Anything: an exit code now would make CI publish build + 1.
         } catch (e) {
@@ -867,20 +942,23 @@ class Publisher {
     int keep, {
     required bool dryRun,
     required bool ask,
-    String? published,
+    Map<String, String> written = const {},
   }) async {
-    // Where devices may be sent next; a later pointer is one more path here.
-    final pointers = [StorageLayout.latest(folder)];
+    // Where devices may be sent next.
+    final pointers = [
+      StorageLayout.latest(folder),
+      StorageLayout.candidate(folder),
+    ];
     final pinned = <String, String>{};
     for (final pointer in pointers) {
-      // After a publish, its own manifest; otherwise the bucket's: the CDN may
-      // still serve the one before a rollback, and its build would go.
-      final text = pointer == StorageLayout.latest(folder) && published != null
-          ? published
-          : await storage.readPublic(pointer, signedIn: true);
+      // The pointer a publish just [written]; otherwise the bucket's: the CDN
+      // may still serve the one before a rollback, and its build would go.
+      final text =
+          written[pointer] ?? await storage.readPublic(pointer, signedIn: true);
       // Missing is not "nothing to keep": the build devices are sent to
-      // would go.
+      // would go. No candidate.json is only no staged rollout.
       if (text == null) {
+        if (pointer != pointers.first) continue;
         throw PublishException(
           '${storage.publicUrl(pointer)} not found: nothing is deleted '
           'without the pointer.',
@@ -966,6 +1044,135 @@ class Publisher {
       out.writeln('  deleted $path');
     }
     out.writeln('Freed ${_mb(freed)} MB.');
+  }
+
+  /// `rollout <percent>`, `promote` and `halt`: raises, promotes or deletes
+  /// the staged rollout in candidate.json. Builds and uploads no APK.
+  Future<void> _rollout(
+    String command,
+    Set<String> flags,
+    Map<String, String> options,
+  ) async {
+    final dryRun = flags.contains('--dry-run');
+    final percent = switch (command) {
+      'promote' => 100,
+      'halt' => null,
+      _ => _positiveInt(options['--rollout'], 'rollout'),
+    };
+    if (command == 'rollout' && (percent == null || percent > 100)) {
+      throw const PublishException(
+        'rollout takes the new percentage, 1 to 100: `rollout 50`.',
+      );
+    }
+    final app = _loadApp(options);
+    final folder = app.config['folder'] ?? _applicationId();
+    _checkName(folder, 'folder', allowSlash: true);
+    final url = _url(app.settings, app.dotEnvKeys);
+    // A dry run too, as for prune: the pointers are read past the CDN.
+    final auth = chooseAuth(app.settings, app.dotEnvKeys);
+    final storage = Storage(url, app.bucket, out);
+    try {
+      await _signIn(storage, auth, app.settings);
+      final path = StorageLayout.candidate(folder);
+      final candidate = await _manifest(storage, path);
+      if (candidate == null) {
+        throw PublishException(
+          'No staged rollout: ${storage.publicUrl(path)} does not exist.\n'
+          'Start one with `dart run supabase_app_distribution --rollout '
+          '<percent>`.',
+        );
+      }
+      final current = candidate.rolloutPercent ?? 0;
+      out.writeln('Staged rollout: ${candidate.version} at $current%.');
+      if (percent == null) {
+        if (dryRun) {
+          out.writeln('--dry-run: would delete candidate.json.');
+          return;
+        }
+        await storage.delete([path]);
+        out.writeln(
+          'Halted. Devices that have not installed ${candidate.version} no '
+          'longer get it;\nthose that did keep it, as Android refuses a lower '
+          'build. To undo it there,\npublish a fix: its build goes above.',
+        );
+        return;
+      }
+      final latest = await _manifest(storage, StorageLayout.latest(folder));
+      if (latest != null && candidate.build <= latest.build) {
+        throw PublishException(
+          '${candidate.version} is not above latest.json '
+          '(${latest.version}): a later publish\nsuperseded it. Delete it '
+          'with `dart run supabase_app_distribution halt`.',
+        );
+      }
+      if (percent < current) {
+        throw PublishException(
+          'A rollout only goes up: ${candidate.version} is at $current%. To '
+          'stop it, run\n`dart run supabase_app_distribution halt`.',
+        );
+      }
+      if (percent == current) {
+        out.writeln('Already at $percent%: nothing to change.');
+        return;
+      }
+      if (percent < 100) {
+        if (dryRun) {
+          out.writeln('--dry-run: would raise it to $percent%.');
+          return;
+        }
+        await storage.uploadText(
+          path,
+          _atPercent(candidate, percent).encode(),
+          'application/json',
+          overwrite: true,
+        );
+        out.writeln('${candidate.version} now goes to $percent% of devices.');
+        return;
+      }
+      // As a publish: a later release never lowers a forced update.
+      final promoted = ReleaseManifest.fromJson({
+        ...candidate.toJson(),
+        'rolloutPercent': null,
+        'minSupportedBuild': carryMinSupportedBuild(
+          requested: candidate.minSupportedBuild,
+          published: latest?.minSupportedBuild,
+        ),
+      });
+      if (dryRun) {
+        out.writeln(
+          '--dry-run: would point latest.json at ${candidate.version} and '
+          'delete candidate.json.',
+        );
+        return;
+      }
+      // latest.json first: should the delete fail, apps skip a candidate
+      // that is not above it.
+      await storage.uploadText(
+        StorageLayout.latest(folder),
+        promoted.encode(),
+        'application/json',
+        overwrite: true,
+      );
+      await storage.delete([path]);
+      out.writeln('Promoted ${candidate.version}: every device gets it now.');
+    } finally {
+      storage.close();
+    }
+  }
+
+  /// The manifest at [path] in the bucket, read past the CDN with the
+  /// publisher's credentials, or `null` when there is none.
+  Future<ReleaseManifest?> _manifest(Storage storage, String path) async {
+    final text = await storage.readPublic(path, signedIn: true);
+    if (text == null) return null;
+    try {
+      return ReleaseManifest.decode(text);
+    } on FormatException catch (e) {
+      throw PublishException(
+        '$path is not a valid manifest (${e.message}). Fix or delete it in '
+        'Supabase Studio, and run again.',
+      );
+    }
   }
 
   Future<void> _init(Map<String, String> options) async {
@@ -1271,5 +1478,10 @@ String _missingApk(File apk, String shown, {required bool built}) {
           '    apk_path: build/app/outputs/flutter-apk/app-<flavor>-release.apk',
   ].join('\n');
 }
+
+// [m] as a staged rollout to [percent] % of devices; with `null`, as a
+// release for every device.
+ReleaseManifest _atPercent(ReleaseManifest m, int? percent) =>
+    ReleaseManifest.fromJson({...m.toJson(), 'rolloutPercent': percent});
 
 String _mb(int bytes) => (bytes / 1024 / 1024).toStringAsFixed(1);

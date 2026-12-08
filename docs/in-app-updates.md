@@ -48,6 +48,13 @@ final updates = SupabaseAppDistribution(
 The default folder is the real application id, including an
 `applicationIdSuffix`, so flavors with distinct ids are already apart.
 
+The app also reads `candidate.json` next to it, a
+[staged rollout](publishing.md#staged-rollouts), and takes it when its build
+is higher and the device is in its group: each install keeps a random id in
+its private files, outside backups, and is in the group when the SHA-256 of
+`<id>:<build>` modulo 100 is below the rollout's percentage
+(`ReleaseManifest.isInRollout`).
+
 ## What the user sees
 
 `UpdateGate` checks when the app starts and every time it returns to the
