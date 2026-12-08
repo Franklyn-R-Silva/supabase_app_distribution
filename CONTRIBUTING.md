@@ -184,21 +184,24 @@ both up to date. A tag can be moved to point at other code; a SHA cannot.
 
 1. In one commit, set `version:` in `pubspec.yaml` and make the top heading of
    `CHANGELOG.md` `## X.Y.Z`, crediting outside contributors.
-2. Merge it, then push the tag:
+2. Merge it, then tag the merged commit on `main`:
 
    ```sh
+   git switch main && git pull
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
 
    The `Release` workflow (`.github/workflows/release.yaml`) refuses a tag
-   that does not match `pubspec.yaml` or whose version is not the top heading
-   of `CHANGELOG.md`, re-runs analyze, the Dart suite and the SQL suite,
-   publishes to pub.dev (automated publishing through the `pub.dev`
-   environment, no secret involved), and then creates the GitHub Release from
-   the changelog section plus GitHub's generated notes, grouped by PR label
-   (`.github/release.yml`). A version with a `-` (`0.2.0-dev`) is marked as a
-   prerelease. Label PRs as they merge and the notes sort themselves.
+   on a commit that is not on `main`, a tag that does not match
+   `pubspec.yaml`, and a version that is not the top heading of
+   `CHANGELOG.md`, and then publishes nothing. It re-runs analyze, the Dart
+   suite and the SQL suite, publishes to pub.dev (automated publishing
+   through the `pub.dev` environment, no secret involved), and then creates
+   the GitHub Release from the changelog section plus GitHub's generated
+   notes, grouped by PR label (`.github/release.yml`). A version with a `-`
+   (`0.2.0-dev`) is marked as a prerelease. Label PRs as they merge and the
+   notes sort themselves.
 3. Do not run `flutter pub publish` by hand: the tag does it, and a version
    already on pub.dev makes the workflow fail. The one exception is the very
    first version, because pub.dev only enables automated publishing for a
