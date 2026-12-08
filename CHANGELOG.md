@@ -5,6 +5,7 @@
 - `UpdateGate.bannerBuilder` and `UpdateGate.requiredBuilder` let the app draw the update UI while the gate keeps the checks, the required update and the layout; `UpdateState` and `UpdateStep` describe the update to them (#55).
 - `dart run supabase_app_distribution prune --keep <n>` deletes all but the newest `n` builds from the bucket, always keeping the one `latest.json` points at; `--dry-run` shows what would go and the space freed, it asks before deleting unless `--yes`, and `prune_keep: <n>` in pubspec.yaml runs it after every publish (#57).
 - `dart run supabase_app_distribution link` prints the version, size and public link of the published APK, for a device's first install; docs/publishing.md has a "First install" section, "Install unknown apps" included (#63).
+- The publisher reports a missing, misspelled or private bucket as such instead of as "nothing published yet", so a publish to the wrong bucket stops before the build (#63).
 
 ## 0.1.0
 

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_app_distribution/src/publisher/project.dart';
 import 'package:supabase_app_distribution/src/publisher/storage.dart';
 
 void main() {
@@ -162,5 +163,38 @@ void main() {
         apikey: 'eyJhbGciOi.legacy.jwt',
       ),
     ]);
+  });
+
+  test('readPublic: a missing object is null, a missing bucket an error', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((r) {
+      r.response
+        ..statusCode = 400
+        ..write(
+          r.uri.path.contains('/public/b/')
+              ? '{"statusCode":"404","error":"not_found","message":"Object not found"}'
+              : '{"statusCode":"404","error":"Bucket not found","message":"Bucket not found"}',
+        )
+        ..close();
+    });
+    Storage storage(String bucket) =>
+        Storage('http://127.0.0.1:${server.port}', bucket, StringBuffer());
+
+    final good = storage('b');
+    addTearDown(good.close);
+    expect(await good.readPublic('app/latest.json'), isNull);
+    final typo = storage('bb');
+    addTearDown(typo.close);
+    await expectLater(
+      typo.readPublic('app/latest.json'),
+      throwsA(
+        isA<PublishException>().having(
+          (e) => e.message,
+          'message',
+          contains('The bucket "bb" was not found'),
+        ),
+      ),
+    );
   });
 }

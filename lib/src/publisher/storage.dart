@@ -110,6 +110,16 @@ class Storage {
         });
         final body = await _read(response);
         if (response.statusCode == 200) return body;
+        // Also 404 inside, but a wrong bucket must not read as "nothing
+        // published yet".
+        if (body.toLowerCase().contains('bucket not found')) {
+          throw PublishException(
+            'The bucket "$bucket" was not found through its public URL: it is '
+            'missing, misspelled\nor not public. Check --bucket or `bucket:` '
+            'under `supabase_app_distribution:` in\npubspec.yaml, or run '
+            '`dart run supabase_app_distribution init`.',
+          );
+        }
         if (_status(response.statusCode, body) == 404) return null;
         throw PublishException(
           'Could not read ${publicUrl(path)} (HTTP ${response.statusCode}).\n'
