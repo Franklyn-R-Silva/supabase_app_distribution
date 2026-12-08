@@ -39,9 +39,13 @@ class Storage {
   /// Closes the connections.
   void close() => _client.close();
 
-  /// Sends the service role [key] from now on.
-  void useServiceRole(String key) =>
-      _auth = {'authorization': 'Bearer $key', 'apikey': key};
+  /// Sends the service role [key] from now on: a secret key (`sb_secret_…`)
+  /// on `apikey` only, since it is no JWT and Bearer refuses it; a legacy
+  /// service_role JWT on both headers.
+  void useServiceRole(String key) => _auth = {
+    if (!key.startsWith('sb_')) 'authorization': 'Bearer $key',
+    'apikey': key,
+  };
 
   /// Trades the publisher's e-mail and password for an access token.
   ///
@@ -61,9 +65,7 @@ class Storage {
     final body = await _read(response);
     if (response.statusCode != 200) {
       throw PublishException(
-        'Login refused for $email (HTTP ${response.statusCode}).\n'
-        'Check SUPABASE_PUBLISHER_EMAIL and SUPABASE_PUBLISHER_PASSWORD.\n'
-        '${cut(body)}',
+        explainLoginRefusal(response.statusCode, body, email),
       );
     }
     final token = (jsonDecode(body) as Map<String, Object?>)['access_token'];
@@ -391,7 +393,8 @@ String explainHttpError(int status, String body, int size, String bucket) {
           "  select id from auth.users where email = '…';\n"
           'and the policies of `dart run supabase_app_distribution init` must '
           'be applied.\n'
-          'With the service role key, check it belongs to this project.\n'
+          'With SUPABASE_SERVICE_ROLE_KEY, check it is the secret key '
+          '(sb_secret_…) of this project.\n'
           '${cut(body)}',
     404 =>
       'HTTP $status: bucket `$bucket` not found in this project.\n'
@@ -429,4 +432,21 @@ String? explainApkCheck({
         'updated; run again.';
   }
   return null;
+}
+
+/// Explains a refused login: a refused API key is not a wrong password.
+String explainLoginRefusal(int status, String body, String email) {
+  // "Legacy API keys are disabled", "Invalid API key", "No API key found".
+  final apiKey =
+      (status == 401 || status == 403) &&
+      RegExp('api key', caseSensitive: false).hasMatch(body);
+  return apiKey
+      ? 'Login refused for $email (HTTP $status): Supabase refused the API '
+            'key, not the password.\nSet SUPABASE_ANON_KEY to the publishable '
+            'key of the project (sb_publishable_…, under\nProject Settings > '
+            'API Keys); a legacy anon key works only while legacy keys are '
+            'enabled.\n${cut(body)}'
+      : 'Login refused for $email (HTTP $status).\n'
+            'Check SUPABASE_PUBLISHER_EMAIL and SUPABASE_PUBLISHER_PASSWORD.\n'
+            '${cut(body)}';
 }

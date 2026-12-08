@@ -100,13 +100,13 @@ AuthMode chooseAuth(Map<String, String> settings, String dotEnvKeys) {
     'No credentials to publish with.\n'
     'In .env: $dotEnvKeys\n\n'
     'Add a publisher login (preferred, it respects RLS):\n'
-    '  SUPABASE_ANON_KEY=...\n'
+    '  SUPABASE_ANON_KEY=sb_publishable_...\n'
     '  SUPABASE_PUBLISHER_EMAIL=...\n'
     '  SUPABASE_PUBLISHER_PASSWORD=...\n'
     'The user must be in public.app_distribution_publishers '
     '(see `dart run supabase_app_distribution init`).\n\n'
-    'Or the service role key:\n'
-    '  SUPABASE_SERVICE_ROLE_KEY=...',
+    'Or the secret key:\n'
+    '  SUPABASE_SERVICE_ROLE_KEY=sb_secret_...',
   );
 }
 

@@ -49,8 +49,9 @@ Options:
 
 Settings (environment variables, or .env in the app root):
   SUPABASE_URL
-  SUPABASE_ANON_KEY, SUPABASE_PUBLISHER_EMAIL, SUPABASE_PUBLISHER_PASSWORD
-  or SUPABASE_SERVICE_ROLE_KEY
+  SUPABASE_ANON_KEY (the publishable key, sb_publishable_...),
+  SUPABASE_PUBLISHER_EMAIL, SUPABASE_PUBLISHER_PASSWORD
+  or SUPABASE_SERVICE_ROLE_KEY (the secret key, sb_secret_...)
 
 Optional, in pubspec.yaml:
   supabase_app_distribution:
