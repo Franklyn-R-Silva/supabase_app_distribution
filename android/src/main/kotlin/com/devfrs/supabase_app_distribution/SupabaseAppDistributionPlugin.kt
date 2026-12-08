@@ -1,9 +1,12 @@
 package com.devfrs.supabase_app_distribution
 
+import android.Manifest
+import android.app.ActivityManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -43,6 +46,7 @@ class SupabaseAppDistributionPlugin :
     private lateinit var context: Context
     private var activity: ActivityPluginBinding? = null
     private var pendingSettings: MethodChannel.Result? = null
+    private var pendingReopen: MethodChannel.Result? = null
     private var pendingInstall: MethodChannel.Result? = null
     private val statusListener: (Intent) -> Unit = { onInstallStatus(it) }
 
@@ -72,6 +76,8 @@ class SupabaseAppDistributionPlugin :
             "appInfo" -> result.success(appInfo())
             "canRequestInstalls" -> result.success(canRequestInstalls())
             "openInstallSettings" -> openInstallSettings(result)
+            "canReopenAfterUpdate" -> result.success(canReopenAfterUpdate())
+            "openReopenSettings" -> openReopenSettings(result)
             "install" -> install(call.argument<String>("path"), result)
             else -> result.notImplemented()
         }
@@ -91,6 +97,9 @@ class SupabaseAppDistributionPlugin :
             "cacheDir" to context.cacheDir.path,
             // In the device's order of preference; the codec takes a List, not an array.
             "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
+            // Unlike the cache, kept until the app's data is cleared.
+            "filesDir" to context.filesDir.path,
+            "canAskToReopen" to canAskToReopen(),
         )
     }
 
@@ -114,11 +123,47 @@ class SupabaseAppDistributionPlugin :
         )
     }
 
+    // Android 10+ only: below it an app may open itself from the background.
+    // An undeclared permission shows a greyed-out switch, and Android Go has
+    // no such setting: never send the user there.
+    @Suppress("DEPRECATION")
+    private fun canAskToReopen(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            !(context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice &&
+            context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+                .requestedPermissions?.contains(Manifest.permission.SYSTEM_ALERT_WINDOW) == true
+
+    private fun canReopenAfterUpdate(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            (canAskToReopen() && Settings.canDrawOverlays(context))
+
+    private fun openReopenSettings(result: MethodChannel.Result) {
+        val binding = activity
+        if (canReopenAfterUpdate() || !canAskToReopen() || binding == null) {
+            result.success(canReopenAfterUpdate())
+            return
+        }
+        pendingReopen?.success(canReopenAfterUpdate())
+        pendingReopen = result
+        binding.activity.startActivityForResult(
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
+            REQUEST_REOPEN_SETTINGS,
+        )
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != REQUEST_INSTALL_SETTINGS) return false
         // resultCode is CANCELED even when the user allows it; only the check tells.
-        pendingSettings?.success(canRequestInstalls())
-        pendingSettings = null
+        when (requestCode) {
+            REQUEST_INSTALL_SETTINGS -> {
+                pendingSettings?.success(canRequestInstalls())
+                pendingSettings = null
+            }
+            REQUEST_REOPEN_SETTINGS -> {
+                pendingReopen?.success(canReopenAfterUpdate())
+                pendingReopen = null
+            }
+            else -> return false
+        }
         return true
     }
 
@@ -264,6 +309,7 @@ class SupabaseAppDistributionPlugin :
 
     private companion object {
         const val REQUEST_INSTALL_SETTINGS = 0x5AD1
+        const val REQUEST_REOPEN_SETTINGS = 0x5AD3
         const val NO_SESSION = -1
     }
 }

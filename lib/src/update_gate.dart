@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 
 import 'release_manifest.dart';
+import 'reopen_prompt.dart';
 import 'supabase_app_distribution.dart';
 
 /// The texts of [UpdateGate]; English by default, override any of them.
@@ -20,6 +21,10 @@ class UpdateTexts {
     this.installing = 'Installing the update…',
     this.retry = 'Try again',
     this.error = _error,
+    this.reopenTitle = 'Open again after updates',
+    this.reopenBody = _reopenBody,
+    this.reopenAllow = 'Allow',
+    this.reopenLater = 'Not now',
   });
 
   /// Banner title of an optional update.
@@ -48,6 +53,24 @@ class UpdateTexts {
 
   /// Sentence for a failure, usually an [UpdateException].
   final String Function(Object error) error;
+
+  /// Title of the [UpdateGate.askToReopen] prompt.
+  final String reopenTitle;
+
+  /// Text of the [UpdateGate.askToReopen] prompt: why the app asks.
+  final String reopenBody;
+
+  /// Button of the [UpdateGate.askToReopen] prompt that opens the setting.
+  final String reopenAllow;
+
+  /// Button of the [UpdateGate.askToReopen] prompt that declines; it is an
+  /// answer too, so the prompt does not come back.
+  final String reopenLater;
+
+  static const _reopenBody =
+      'Updates install by themselves, which closes the app. Allow "Display '
+      'over other apps" on the next screen so the app opens again by itself '
+      'afterwards.';
 
   static String _size(ReleaseManifest r) => r.sizeBytes > 0
       ? ' (${(r.sizeBytes / 1024 / 1024).toStringAsFixed(1)} MB)'
@@ -87,6 +110,7 @@ class UpdateGate extends StatefulWidget {
     this.texts = const UpdateTexts(),
     this.bannerBuilder,
     this.requiredBuilder,
+    this.askToReopen = false,
   });
 
   /// Where the releases come from.
@@ -121,6 +145,22 @@ class UpdateGate extends StatefulWidget {
   /// owns its semantics.
   final Widget Function(BuildContext context, UpdateState update)?
   requiredBuilder;
+
+  /// Asks once per device for "Display over other apps", so the app opens
+  /// again by itself after a silent update.
+  ///
+  /// The app must declare `SYSTEM_ALERT_WINDOW`; an app on Google Play should
+  /// not. The prompt shows below the app only when it helps: updates can be
+  /// silent ([SupabaseAppDistribution.canRequestInstalls]), the app cannot
+  /// reopen yet ([SupabaseAppDistribution.canReopenAfterUpdate]), the device
+  /// is not Android Go, the user was never asked ("Not now" is an answer too)
+  /// and no required update blocks the app. The answer is kept in the app's
+  /// files, so clearing the cache does not bring it back.
+  ///
+  /// It shows with [bannerBuilder] too, with the texts of [texts]. To draw
+  /// your own, leave this off and use the methods above and
+  /// [SupabaseAppDistribution.openReopenSettings].
+  final bool askToReopen;
 
   @override
   State<UpdateGate> createState() => _UpdateGateState();
@@ -188,6 +228,9 @@ class _UpdateGateState extends State<UpdateGate> {
   int? _percent;
   Object? _error;
 
+  // The reopen prompt waits for the first check: a required update comes first.
+  bool _checked = false;
+
   // Checking, downloading or installing. Start-up and the first resume arrive
   // almost together, and two runs would download the APK twice.
   bool _busy = false;
@@ -229,6 +272,7 @@ class _UpdateGateState extends State<UpdateGate> {
       debugPrint('supabase_app_distribution: update check failed: $e');
     } finally {
       _busy = false;
+      if (mounted && !_checked) setState(() => _checked = true);
     }
   }
 
@@ -288,7 +332,14 @@ class _UpdateGateState extends State<UpdateGate> {
           child: MediaQuery.removePadding(
             context: context,
             removeBottom: show,
-            child: widget.child,
+            child: widget.askToReopen
+                ? ReopenPrompt(
+                    distribution: widget.distribution,
+                    texts: widget.texts,
+                    ready: _checked,
+                    child: widget.child,
+                  )
+                : widget.child,
           ),
         ),
         if (show)

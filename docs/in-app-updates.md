@@ -97,6 +97,12 @@ UpdateGate(
     installing: 'Installing…',
     retry: 'Retry',
     error: (e) => e is UpdateException ? e.message : 'Something went wrong.',
+    // The prompt of askToReopen, also shown with builders.
+    reopenTitle: 'Reopen after updates',
+    reopenBody: 'Allow "Display over other apps" so the app opens again '
+        'by itself after an update.',
+    reopenAllow: 'Allow',
+    reopenLater: 'Later',
   ),
   child: child!,
 )
@@ -205,7 +211,9 @@ What the builders own:
   above the app's navigator. Bring a `Material` for text and buttons, and use
   no tooltips (`IconButton.tooltip` needs an `Overlay`), menus, dialogs,
   bottom sheets or text fields. Label icons with `Semantics` instead.
-- **Texts.** `UpdateTexts` applies only to the built-in UI.
+- **Texts.** `UpdateTexts` applies only to the built-in UI, and to the
+  [reopen prompt](#reopening-after-the-update), which shows with the
+  builders too.
 
 `MyRequiredUpdatePage` is built the same way, filling the screen; its
 `later` is always `null`, and it should scroll, so large text never cuts off
@@ -337,6 +345,52 @@ when the app holds **Display over other apps**, which the app has to declare
 SYSTEM_ALERT_WINDOW allow`, has to grant. On Android 13+ the notification
 needs the app's `POST_NOTIFICATIONS` permission. Only an update started by the
 app reopens it; `flutter run` or an APK installed by hand do not.
+
+The plugin does not declare the permission: not every app wants it. To have
+the app reopen, declare it in the app's manifest and let `UpdateGate` ask for
+it:
+
+```xml
+<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+```
+
+```dart
+UpdateGate(distribution: updates, askToReopen: true, child: child!)
+```
+
+The prompt shows below the app, says why it asks, and opens the setting on
+"Allow". It shows at most once per device, and only when it helps:
+
+- the app declares `SYSTEM_ALERT_WINDOW`;
+- updates can be silent (`canRequestInstalls()` is true); otherwise
+  Android's confirmation keeps the user in the update anyway;
+- the app cannot reopen yet (`canReopenAfterUpdate()` is false);
+- the device is not an Android Go (low-RAM) one, which has no such setting
+  since Android 10;
+- the user was never asked: "Not now" is an answer too;
+- no required update blocks the app.
+
+The answer is kept in the app's files, not its cache: clearing the cache
+does not ask again, clearing the app's data does. A user who turns the
+permission off later is not asked again; the notification still comes.
+
+Its texts are `reopenTitle`, `reopenBody`, `reopenAllow` and `reopenLater`
+in [`UpdateTexts`](#texts), and it shows with the [builders](#your-own-ui)
+too. To draw your own prompt, leave `askToReopen` off: `canReopenAfterUpdate()`
+tells whether the app can reopen, and `openReopenSettings()` opens the setting
+and answers when the user returns. Both answer `false`, and open nothing,
+when the app does not declare the permission or the device runs Android Go.
+
+**Google Play** treats `SYSTEM_ALERT_WINDOW` as a sensitive permission: an
+app distributed on Play should not declare it (see [Google Play](#google-play)).
+
+On the device:
+
+- **Vendor versions of Android** (MIUI, ColorOS, …) can have an extra
+  "autostart" or "start in background" switch of their own. The app may still
+  not reopen there; the notification is the fallback.
+- **Each Android release tightens starting an activity from the
+  background.** Check the reopen again on the newest version.
 
 The notification's texts are Android string resources
 (`supabase_app_distribution_channel`, `supabase_app_distribution_updated`,

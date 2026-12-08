@@ -565,4 +565,25 @@ class SupabaseAppDistribution {
   Future<bool> openInstallSettings() async =>
       _isAndroid &&
       (await _channel.invokeMethod<bool>('openInstallSettings') ?? false);
+
+  /// Whether Android lets the app open itself again after a silent update,
+  /// that is, whether it holds "Display over other apps".
+  ///
+  /// Always `true` below Android 10, which does not need it. `false` outside
+  /// Android, when the app does not declare `SYSTEM_ALERT_WINDOW` in its
+  /// manifest, and on Android Go (low-RAM) devices, which have no such
+  /// setting. See "Reopening after the update" in docs/in-app-updates.md.
+  Future<bool> canReopenAfterUpdate() async =>
+      _isAndroid &&
+      (await _channel.invokeMethod<bool>('canReopenAfterUpdate') ?? false);
+
+  /// Opens this app's "Display over other apps" setting and answers, once
+  /// the user is back, whether the app may reopen itself now.
+  ///
+  /// Opens nothing and answers [canReopenAfterUpdate] at once when it is
+  /// already `true`, or when the setting cannot help: the app does not
+  /// declare `SYSTEM_ALERT_WINDOW`, or the device runs Android Go.
+  Future<bool> openReopenSettings() async =>
+      _isAndroid &&
+      (await _channel.invokeMethod<bool>('openReopenSettings') ?? false);
 }

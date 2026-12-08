@@ -1,4 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- "Display over other apps": lets the app open again by itself after a
+         silent update (UpdateGate's askToReopen asks for it once). Not for an
+         app distributed on Google Play. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <application
         android:label="supabase_app_distribution_example"
         android:name="${applicationName}"

@@ -23,6 +23,8 @@ Future<void> main() async {
       // In the builder, the gate covers every route of the app.
       builder: (context, child) => UpdateGate(
         distribution: updates,
+        // Asks once for "Display over other apps" (declared in the manifest).
+        askToReopen: true,
         bannerBuilder: customUi ? (context, u) => MyUpdateUi(u) : null,
         requiredBuilder: customUi
             ? (context, u) => MyUpdateUi(u, required: true)
