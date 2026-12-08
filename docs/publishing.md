@@ -109,8 +109,8 @@ QR tool, such as `qrencode -t ANSIUTF8 '<link>'`. On the device:
 From 2027, certified Android devices only install and update apps registered
 by a verified developer (in Brazil, Indonesia, Singapore and Thailand, apps
 from a few app stores already). Register the app in the Android Developer
-Console (a free limited distribution account covers up to 50 devices), or
-install with `adb` or the advanced flow. See
+Console (the free limited distribution account, for students and hobbyists,
+covers up to 50 devices), or install with `adb` or the advanced flow. See
 [Developer verification](#developer-verification).
 
 Later updates come through the app. To make them silent, allow **Install
@@ -267,7 +267,7 @@ When it applies:
   but only for installs from a few app stores: Google Play, Galaxy Store, and
   the stores of Honor, OPPO, Transsion, vivo and Xiaomi. An app that updates
   itself through this package is not one of them, so it is not checked yet.
-- **In 2027**, worldwide, for every app on certified phones and tablets. From
+- **In 2027**, worldwide, for every app on certified devices. From
   then on, an app that is not registered stops updating.
 - **Never** on devices that are not certified (AOSP builds, devices without
   Google Play), and never for `adb` installs.
@@ -302,11 +302,10 @@ store to devices enrolled in Android Enterprise (fully managed, or a work
 profile). It does not say whether an app that updates itself on such a device
 is exempt too, and it advises registering these apps anyway.
 
-Not documented yet, and followed in
-[#73](https://github.com/Franklyn-R-Silva/supabase_app_distribution/issues/73):
-what Android 8 to 16 tell the app when they block an update, and what happens
-to an APK signed with a key that is not registered. What the app sees on newer
-Android is in [In-app updates](in-app-updates.md#without-the-widget).
+Google does not document yet what Android 8 to 16 QPR1 tell the app when they
+block an update, or what happens to an APK signed with a key that is not
+registered. What the app sees on newer Android is in
+[In-app updates](in-app-updates.md#without-the-widget).
 
 ## Release notes
 

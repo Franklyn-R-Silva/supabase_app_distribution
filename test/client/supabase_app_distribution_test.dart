@@ -676,9 +676,10 @@ void main() {
             'INSTALL_FAILED_VERIFICATION_FAILURE: Verification cannot be '
             'completed because of unavailable network.',
       );
+      // Any other reason keeps Android's own message.
       await expectLater(
         distribution.install(File('/a.apk')),
-        says('connection'),
+        says('The installation failed: INSTALL_FAILED_VERIFICATION_FAILURE'),
       );
     });
 
