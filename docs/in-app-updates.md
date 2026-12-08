@@ -6,9 +6,8 @@ checks its size and SHA-256, and hands it to Android's installer.
 
 ## Setup
 
-```yaml
-dependencies:
-  supabase_app_distribution: ^0.1.0
+```sh
+flutter pub add supabase_app_distribution
 ```
 
 ```dart
@@ -51,7 +50,23 @@ The default folder is the real application id, including an
 ## What the user sees
 
 `UpdateGate` checks when the app starts and every time it returns to the
-foreground.
+foreground. An app that stays open all day, such as a kiosk, a scanner or a
+dashboard, rarely leaves the foreground, so a required update would wait for
+the next restart. `checkEvery` makes it check again while it is open:
+
+```dart
+builder: (context, child) => UpdateGate(
+  distribution: updates,
+  checkEvery: const Duration(minutes: 30),
+  child: child!,
+),
+```
+
+Each check is one small GET of the public `latest.json` per device per
+interval, only while the app is in the foreground. The interval counts from the
+end of the last check, whatever started it; in the background nothing runs, and
+the return checks at once. It is off by default: most apps leave the foreground
+often enough.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/states.png" alt="A notes app in four states: the optional-update banner with Not now and Update; the banner downloading at 62%; a failed download in red with Not now and Try again; and the full-screen Update required page with the notes and an Update button" width="860">
@@ -73,10 +88,11 @@ foreground.
   installed build, the blocking screen shows anyway; "Update" then fails until
   there is a connection, and the next resume checks again. Clearing the app's
   cache, by hand or with a cleaner, keeps it; clearing the app's data forgets
-  it until the next successful check.
+  it until the next successful check. A check that finds nothing published,
+  such as after deleting `latest.json` to withdraw a release, forgets it too.
 - **Failures**: an automatic check that fails (no signal, server down) stays
-  silent and is retried on the next resume. A failed download or install shows
-  why, and "Try again".
+  silent and is retried on the next resume, or after `checkEvery`. A failed
+  download or install shows why, and "Try again".
 
 The built-in UI uses the app's Material theme, announces progress and
 failures to screen readers, and reflows with large text. To change its look,
@@ -229,7 +245,9 @@ progress glide from one value to the next instead of jumping. `slide` keeps
 the banner's shadow; `size` clips the banner while it grows, shadow included.
 
 When the system asks to remove animations (Android's "Remove animations",
-`MediaQuery.disableAnimations`), nothing moves.
+`MediaQuery.disableAnimations`), nothing moves: the bar or ring of an
+unknown progress (installing, or a download of unknown size) stands still,
+drawn full.
 
 ### Dark mode
 
@@ -250,7 +268,8 @@ running download goes on.
   The pill reads in full ("Version 1.4.0 is available (31.1 MB)", then
   "Update"), and the compact version says whether its notes are open.
 - **Large text.** At 200% the compact line wraps to two lines instead of
-  cutting its buttons off.
+  cutting its buttons off, and a failure shows at most three lines of its
+  text, so "Try again" stays on screen; screen readers read it in full.
 
 ### Styling or your own UI
 
@@ -355,7 +374,8 @@ The gate still:
   shows, and hides it while the keyboard is open;
 - shows the required screen in place of the app's navigator, so Back leaves
   the app instead of entering it;
-- checks at start and on every resume, never two at a time.
+- checks at start, on every resume and after `checkEvery`, never two at a
+  time.
 
 What the builders own:
 
@@ -405,7 +425,9 @@ next try (with an HTTP `Range` request; a server that ignores it sends the
 whole file again). Two calls at the same time, such as the UI and a
 background isolate, don't collide: the second one waits for the first,
 reporting its progress, then returns the same APK. A download whose app was
-killed is taken over at once on the next try. `isDownloaded(release)` tells,
+killed is taken over at once on the next try, and one stopped while the app
+lives (Back on the required screen, a background job Android stopped)
+within a minute. `isDownloaded(release)` tells,
 without hashing the APK, whether `download` already saved it, for a "ready
 to install" label.
 
@@ -476,9 +498,10 @@ void downloadUpdates() {
       if (release != null) await updates.download(release);
       return true;
     } on UpdateException catch (e) {
-      // false: WorkManager tries again later, with backoff. Retrying does
-      // not fix the other failures.
-      return e.failure != UpdateFailure.network;
+      // false: WorkManager tries again later, with backoff. A cut transfer
+      // (corrupted) downloads again; retrying does not fix the others.
+      return e.failure != UpdateFailure.network &&
+          e.failure != UpdateFailure.corrupted;
     }
   });
 }

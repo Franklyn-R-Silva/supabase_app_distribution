@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // shortcut: Flutter 3.50 deprecates this import for package:material_ui,
 // which the older Flutter versions this package supports lack; switch
 // when the minimum Flutter ships it.
@@ -126,9 +128,10 @@ class UpdateTexts {
 /// ```
 ///
 /// It checks when the app starts and each time it comes back to the
-/// foreground. An optional update shows a banner below the app; a release
-/// the installed build may no longer run ([ReleaseManifest.isRequiredFor])
-/// replaces the app with a screen that cannot be dismissed.
+/// foreground, and every [checkEvery] while in the foreground if set. An
+/// optional update shows a banner below the app; a release the installed
+/// build may no longer run ([ReleaseManifest.isRequiredFor]) replaces the app
+/// with a screen that cannot be dismissed.
 class UpdateGate extends StatefulWidget {
   /// Creates the gate.
   const UpdateGate({
@@ -140,6 +143,7 @@ class UpdateGate extends StatefulWidget {
     this.requiredBuilder,
     this.askToReopen = false,
     this.theme,
+    this.checkEvery,
   });
 
   /// Where the releases come from.
@@ -196,6 +200,18 @@ class UpdateGate extends StatefulWidget {
   /// The look of the built-in UI, over the [UpdateGateTheme] in
   /// `ThemeData.extensions`, field by field.
   final UpdateGateTheme? theme;
+
+  /// How long to wait after a check before checking again while the app is
+  /// in the foreground; `null` (the default) checks only at start and on
+  /// return from the background.
+  ///
+  /// For an app that stays open all day, such as a kiosk, a scanner or a
+  /// dashboard, so that a required update reaches it without a restart. It
+  /// costs one small GET of `latest.json` per device per interval while the
+  /// app is in the foreground. The interval counts from the end of the last
+  /// check, whatever started it, and a failed check waits for the next one.
+  /// Nothing runs in the background: the return checks at once.
+  final Duration? checkEvery;
 
   @override
   State<UpdateGate> createState() => _UpdateGateState();
@@ -276,25 +292,52 @@ class _UpdateGateState extends State<UpdateGate> {
   // The check running, if any: a second one joins it, and Update waits for it.
   Future<void>? _checking;
 
+  // The next check of checkEvery, if any.
+  Timer? _timer;
+
   @override
   void initState() {
     super.initState();
-    // On return from the background rather than on a timer: people reopen
-    // apps all day long, and a timer would keep fetching the same file while
-    // the app sits open. onShow, not onResume: a resume also follows the
-    // notification shade or a system dialog, which never hide the app.
-    _lifecycle = AppLifecycleListener(onShow: _check);
+    // On return from the background, and on a timer only when the app asks
+    // (checkEvery): people reopen apps all day long, and a timer would keep
+    // fetching the same file while the app sits open. onShow, not onResume:
+    // a resume also follows the notification shade or a system dialog, which
+    // never hide the app. Hidden, the timer stops: onShow checks on return.
+    _lifecycle = AppLifecycleListener(
+      onShow: _check,
+      onHide: () => _timer?.cancel(),
+    );
     _check();
   }
 
   @override
+  void didUpdateWidget(UpdateGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.checkEvery != oldWidget.checkEvery) _schedule();
+  }
+
+  @override
   void dispose() {
+    _timer?.cancel();
     _lifecycle.dispose();
     super.dispose();
   }
 
-  Future<void> _check() =>
-      _checking ??= _run().whenComplete(() => _checking = null);
+  Future<void> _check() => _checking ??= _run().whenComplete(() {
+    _checking = null;
+    _schedule();
+  });
+
+  // After every check, so the interval counts from the end of the last one.
+  void _schedule() {
+    _timer?.cancel();
+    final every = mounted ? widget.checkEvery : null;
+    // A check that ends in the background must not start the timer there.
+    final state = WidgetsBinding.instance.lifecycleState;
+    final hidden =
+        state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
+    _timer = every == null || hidden ? null : Timer(every, _check);
+  }
 
   Future<void> _run() async {
     // Its result would reset the step of the update under way.
@@ -330,6 +373,18 @@ class _UpdateGateState extends State<UpdateGate> {
   }
 
   Future<void> _update() async {
+    // The ready APK may have been replaced since, say by a background job with
+    // a newer release's: check again rather than download the old one in full.
+    final shown = _release;
+    try {
+      if (_downloaded &&
+          shown != null &&
+          !await widget.distribution.isDownloaded(shown)) {
+        await _check();
+      }
+    } on Object {
+      // Only a label, as in _run: go on with the release shown.
+    }
     // A tap during a check (say, back from a cancelled installer) waits for
     // it, then updates to what it found. Without one it starts at once.
     if (_checking != null) await _checking;
