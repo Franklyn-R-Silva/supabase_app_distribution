@@ -817,7 +817,8 @@ class Publisher {
         throw PublishException(
           'SUPABASE_SERVICE_ROLE_KEY cannot see bucket "${storage.bucket}": '
           'it does not exist, or the key is\nthe publishable/anon key, not '
-          'the secret key (sb_secret_…).',
+          'the secret key (sb_secret_…). To create the bucket, run\n'
+          '`dart run supabase_app_distribution init`.',
         );
       }
       return;

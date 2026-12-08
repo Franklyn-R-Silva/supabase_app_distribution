@@ -428,7 +428,8 @@ dart run supabase_app_distribution prune --keep 3 --yes      # no question, for 
   just before a publish must still find the build it was told about. For the
   same reason, the prune `prune_keep` runs after a publish always keeps the
   build `latest.json` named before it, even below a partial or rolled-back
-  build.
+  build. A manual `prune` does not know that build: run it at least 60 s
+  after a publish, once the CDN serves the new `latest.json`.
 - A `latest.json` edited by hand in Supabase Studio (a rollback, a lowered
   floor) gets Studio's cache of one hour, not the publisher's 60 s, so the
   CDN may send devices to the build it named before for that long. Wait an
