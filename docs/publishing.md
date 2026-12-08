@@ -216,6 +216,13 @@ key), and all must be signed with the same key. The manifest lists them under
 APK's, so apps on 0.1.x keep updating. A build may leave out ABIs
 (`--target-platform`), but not `arm64-v8a`.
 
+**Devices left out.** A device with none of the release's ABIs, such as a
+32-bit phone (`armeabi-v7a` only) when `armeabi-v7a` was left out, is not
+offered the release at all: it stays on the build it has, with no update
+screen, even when the release is required (`--mandatory`). The publisher
+warns when `armeabi-v7a` is missing, louder when older builds must update,
+since those devices then escape the forced update.
+
 **The versionCode flag.** Without `-Pforce-version-code-ignoring-abi=true`,
 Flutter adds 1000 × the ABI code (`armeabi-v7a` 1, `arm64-v8a` 2, `x86_64` 4)
 to each versionCode so that Google Play accepts the variants: build 42 becomes
@@ -363,6 +370,14 @@ used. The published value is never lowered by a later publish, so a forced
 update survives the optional releases that follow it. To lower it on purpose,
 edit `latest.json` in Supabase Studio, minding its cache (see
 [Freeing space](#freeing-space)).
+
+A device that cannot install the release is not forced, and not offered it at
+all: it keeps the build it has, with no blocking screen, until a release it
+can install. That is a device on an Android older than the APK's
+`minSdkVersion`, which the publisher reads from the APK into `minSdk`, or one
+whose processor the release has no APK for (see
+[One APK per ABI](#one-apk-per-abi)). Apps on 0.1.x check neither, and block
+on a forced update they cannot install.
 
 ## In CI
 

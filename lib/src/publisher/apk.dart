@@ -169,20 +169,30 @@ const _sdkHint =
     'writes sdk.dir to android/local.properties.';
 
 /// The package name and versionCode on the `package:` line of
-/// `aapt2 dump badging`, or `null` when the output has none.
-({String package, int versionCode})? parseBadging(String output) {
+/// `aapt2 dump badging`, with the minSdk of its `sdkVersion:` line (`null`
+/// without one), or `null` when the output has no package line.
+({String package, int versionCode, int? minSdk})? parseBadging(String output) {
   final line = RegExp(r'^package:.*$', multiLine: true).firstMatch(output)?[0];
   if (line == null) return null;
   final name = RegExp(r"\bname='([^']+)'").firstMatch(line)?[1];
   final code = RegExp(r"\bversionCode='(\d+)'").firstMatch(line)?[1];
+  // A preview SDK's codename is no number: unknown.
+  final sdk = RegExp(
+    r"^sdkVersion:'(\d+)'",
+    multiLine: true,
+  ).firstMatch(output)?[1];
   return name == null || code == null
       ? null
-      : (package: name, versionCode: int.parse(code));
+      : (
+          package: name,
+          versionCode: int.parse(code),
+          minSdk: sdk == null ? null : int.parse(sdk),
+        );
 }
 
-/// The package name and versionCode of [apk], read with aapt2 from the same
-/// build-tools as apksigner (aapt2 is native: no Java needed).
-Future<({String package, int versionCode})> readApkBadging(
+/// The package name, versionCode and minSdk of [apk], read with aapt2 from
+/// the same build-tools as apksigner (aapt2 is native: no Java needed).
+Future<({String package, int versionCode, int? minSdk})> readApkBadging(
   File apk, {
   required String appRoot,
   required Map<String, String> environment,
@@ -216,7 +226,7 @@ Future<({String package, int versionCode})> readApkBadging(
 /// the folder is the applicationId, so the package must be the same, as it
 /// must be [publishedPackage], the package of the release in the folder.
 String? explainApkMismatch({
-  required ({String package, int versionCode}) badging,
+  required ({String package, int versionCode, int? minSdk}) badging,
   required int? build,
   required String folder,
   required bool folderFromGradle,

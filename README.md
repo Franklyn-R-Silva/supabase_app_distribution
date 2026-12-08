@@ -232,7 +232,8 @@ pruning: see [Freeing space](docs/publishing.md#freeing-space).
   "notes": "- Fixes the login on slow networks.",
   "minSupportedBuild": 10,
   "signingCertSha256": "7d37b1...",
-  "packageName": "com.example.app"
+  "packageName": "com.example.app",
+  "minSdk": 24
 }
 ```
 
@@ -246,6 +247,8 @@ pruning: see [Freeing space](docs/publishing.md#freeing-space).
   key.
 - `packageName` (optional) lets the next publish refuse another app's APK,
   such as another flavor's, in the same folder.
+- `minSdk` (optional) is the APK's `minSdkVersion`. A device on an older
+  Android is not offered the release, so a required one cannot block it.
 - `apks` (optional, written by `--split-per-abi`) has the `url`, `sha256` and
   `sizeBytes` of each ABI's APK, and apps that know it prefer it over the
   top-level fields, which are the `arm64-v8a` APK's. A hand edit changes or

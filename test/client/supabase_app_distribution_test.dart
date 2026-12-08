@@ -71,6 +71,7 @@ void main() {
   late List<MethodCall> calls;
   Object? Function(MethodCall call)? onInstall;
   List<String>? supportedAbis;
+  int? sdk;
 
   setUp(() {
     cache = Directory.systemTemp.createTempSync('sad_test');
@@ -79,6 +80,7 @@ void main() {
     calls = [];
     onInstall = null;
     supportedAbis = null;
+    sdk = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
           calls.add(call);
@@ -89,6 +91,7 @@ void main() {
               'cacheDir': cache.path,
               'noBackupDir': noBackup.path,
               'supportedAbis': supportedAbis,
+              'sdk': sdk,
             },
             'install' => onInstall?.call(call),
             'canRequestInstalls' || 'openInstallSettings' => true,
@@ -349,6 +352,48 @@ void main() {
       });
     });
 
+    group('a required release the device cannot install', () {
+      http.Response offline() => throw http.ClientException('offline');
+
+      test('is not offered when it needs a newer Android, online or '
+          'offline', () async {
+        final forced = ReleaseManifest.fromJson({
+          ..._release(build: 9, minSupportedBuild: 9).toJson(),
+          'minSdk': 26,
+        });
+        sdk = 24;
+        final (online, _) = await check(
+          () => http.Response(forced.encode(), 200),
+        );
+        expect(online, isNull);
+        await expectLater(check(offline), throwsA(isA<UpdateException>()));
+
+        // The same saved manifest, on a device that can install it.
+        sdk = 26;
+        final (release, _) = await check(offline);
+        expect(release?.isRequiredFor(7), isTrue);
+      });
+
+      test('is not offered without an APK for the device ABIs, online or '
+          'offline', () async {
+        final forced = ReleaseManifest.fromJson({
+          ..._split.toJson(),
+          'minSupportedBuild': 8,
+        });
+        supportedAbis = ['x86_64'];
+        final (online, _) = await check(
+          () => http.Response(forced.encode(), 200),
+        );
+        expect(online, isNull);
+        await expectLater(check(offline), throwsA(isA<UpdateException>()));
+
+        supportedAbis = ['armeabi-v7a', 'armeabi'];
+        final (release, _) = await check(offline);
+        expect(release?.url, _arm32Url);
+        expect(release?.isRequiredFor(7), isTrue);
+      });
+    });
+
     group('staged rollout', () {
       const notFound = '{"statusCode":"404","error":"not_found"}';
       File idFile() =>
@@ -460,6 +505,24 @@ void main() {
         );
         expect(release?.build, 8);
       });
+
+      test(
+        'a candidate the device cannot install leaves latest.json',
+        () async {
+          sdk = 24;
+          final release = await checkBoth(
+            latest: _release(),
+            candidateAnswer: http.Response(
+              ReleaseManifest.fromJson({
+                ...candidate(percent: 100).toJson(),
+                'minSdk': 26,
+              }).encode(),
+              200,
+            ),
+          );
+          expect(release?.build, 8);
+        },
+      );
 
       test('a forced update offline comes from latest.json only', () async {
         final forced = _release(minSupportedBuild: 8);

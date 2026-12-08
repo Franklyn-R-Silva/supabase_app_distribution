@@ -135,6 +135,11 @@ notice (see [Publishing](publishing.md#options)).
   that is, the installed build is below the release's `minSupportedBuild` (the
   publisher's `--mandatory` sets it), the app is replaced by a screen that
   cannot be dismissed. Back leaves the app instead of entering it.
+- **A release the device cannot install**: one that needs a newer Android
+  than the device's (`minSdk`) or, published per ABI, has no APK for its
+  processor, is never shown, required or not, online or offline. The app
+  stays on its build, with no blocking screen, until a release it can
+  install.
 - **Offline**: the last `latest.json` read is kept in the app's private
   files, outside its cache. When a check fails (no signal, or a captive
   portal's page instead of the manifest) and that release is required for the
@@ -530,6 +535,9 @@ When nothing is published yet, `checkForUpdate` returns `null`, not an error.
 A bucket that does not exist is an error. When the check fails but the last
 manifest read is required for the installed build, `checkForUpdate` returns
 that manifest instead of throwing, so a forced update holds offline.
+`checkForUpdate` also returns `null` (offline, it throws) for a release the
+device cannot install, its `minSdk` above the device's Android version or no
+APK for its ABIs: required, it would block the app for good.
 
 ## Downloading in the background
 
