@@ -570,7 +570,8 @@ class SupabaseAppDistribution {
   /// the app's `POST_NOTIFICATIONS` permission), and reopens the app only when
   /// it holds "Display over other apps": Android 10+ blocks the rest (see
   /// "Reopening after the update" in docs/in-app-updates.md). Otherwise this
-  /// returns once the system's confirmation is on screen; a cancel or a
+  /// returns once the system's confirmation is on screen, which waits for
+  /// the app to come back when it is in the background; a cancel or a
   /// failure after that is shown by Android, not reported here.
   ///
   /// Throws [UpdateException], or [UnsupportedError] outside Android.
