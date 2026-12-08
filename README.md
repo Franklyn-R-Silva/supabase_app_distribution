@@ -3,6 +3,9 @@
 </h1>
 
 <p align="center">
+  <a href="https://pub.dev/packages/supabase_app_distribution"><img src="https://img.shields.io/pub/v/supabase_app_distribution" alt="pub version"></a>
+  <a href="https://pub.dev/packages/supabase_app_distribution/score"><img src="https://img.shields.io/pub/points/supabase_app_distribution?label=pub%20points&color=brightgreen" alt="pub points"></a>
+  <a href="https://pub.dev/packages/supabase_app_distribution/score"><img src="https://img.shields.io/pub/likes/supabase_app_distribution" alt="likes"></a>
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.44.0-blue" alt="Flutter SDK"></a>
   <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml"><img src="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
   <a href="https://www.bestpractices.dev/projects/17700"><img src="https://www.bestpractices.dev/projects/17700/badge" alt="OpenSSF Best Practices"></a>
@@ -48,15 +51,6 @@ Material theme.
 
 ```sh
 flutter pub add supabase_app_distribution
-```
-
-It is not on pub.dev yet. Until 0.1.0 is, add it from git in the app's
-`pubspec.yaml`:
-
-```yaml
-dependencies:
-  supabase_app_distribution:
-    git: https://github.com/Franklyn-R-Silva/supabase_app_distribution
 ```
 
 ### 2. Run the SQL
