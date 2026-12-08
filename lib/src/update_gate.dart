@@ -313,7 +313,6 @@ class _UpdateGateState extends State<UpdateGate> {
   @override
   void didUpdateWidget(UpdateGate oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.checkEvery != oldWidget.checkEvery) _schedule();
   }
 
   @override
@@ -332,11 +331,7 @@ class _UpdateGateState extends State<UpdateGate> {
   void _schedule() {
     _timer?.cancel();
     final every = mounted ? widget.checkEvery : null;
-    // A check that ends in the background must not start the timer there.
-    final state = WidgetsBinding.instance.lifecycleState;
-    final hidden =
-        state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
-    _timer = every == null || hidden ? null : Timer(every, _check);
+    _timer = every == null ? null : Timer(every, _check);
   }
 
   Future<void> _run() async {
