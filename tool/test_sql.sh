@@ -41,5 +41,6 @@ for pass in "on downloads_app app_distribution.sql" "off release_builds renamed.
   docker exec "$name" createdb -h 127.0.0.1 -U postgres "grants_$grants"
   docker exec "$name" psql -X -q -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 \
     -v default_grants="$grants" -v bucket="$bucket" -v script="/work/$file" \
+    -v private_script=/work/app_distribution_private_channels.sql \
     -d "grants_$grants" -f /work/test/app_distribution_test.sql
 done

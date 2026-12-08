@@ -194,6 +194,15 @@ class FakeSupabase {
                     },
           ]),
         );
+      // A copy on the server, as from the private bucket to the public one.
+      case 'POST' when path == '${object}copy' && authorized:
+        final copy = jsonDecode(utf8.decode(body)) as Map<String, Object?>;
+        final from = '${copy['bucketId']}/${copy['sourceKey']}';
+        final to = '${copy['destinationBucket']}/${copy['destinationKey']}';
+        if (!objects.containsKey(from)) return reply(400, notFound);
+        if (objects.containsKey(to)) return reply(400, duplicate);
+        objects[to] = objects[from]!;
+        return reply(200, '{"Key":"$to"}');
       case 'DELETE' when path.startsWith(object) && authorized:
         final bucket = path.substring(object.length);
         final paths =
@@ -2435,6 +2444,185 @@ supabase_app_distribution:
     });
   });
 
+  group('private channels', () {
+    const base = 'downloads_app/$folder';
+    const latestKey = '$base/latest.json';
+    const private = 'downloads_app_private';
+    const betaKey = '$private/beta/$folder/latest.json';
+
+    setUp(() {
+      publish(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 2,
+          url: 'u',
+          sha256: 's',
+          minSupportedBuild: 1,
+          signingCertSha256: keyA,
+        ),
+      );
+      pubspec(
+        'name: shop\nversion: 1.1.0+3\n'
+        'supabase_app_distribution:\n  private_channels: true\n',
+      );
+    });
+
+    test('--channel publishes the APK and the pointer to the private bucket, '
+        'under the channel; all of them share one sequence', () async {
+      final before = fake.objects[latestKey];
+      expect(
+        await run(['--channel', 'beta', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      final beta = fake.manifest(betaKey);
+      expect(beta.version, '1.1.0+3');
+      expect(
+        beta.url,
+        '${fake.url}/storage/v1/object/authenticated/'
+        '$private/beta/$folder/1.1.0/3/app-release.apk',
+      );
+      expect(
+        fake.manifest('$private/beta/$folder/1.1.0/3/release.json').toJson(),
+        {...beta.toJson(), 'minSupportedBuild': 1},
+      );
+      expect(fake.objects[latestKey], before);
+      expect(fake.objects.keys.where((k) => k.startsWith(base)), [latestKey]);
+
+      // Production goes above the private build, and another private channel
+      // above both.
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+      expect(fake.manifest(latestKey).version, '1.1.0+4');
+      expect(
+        await run(['--channel', 'alpha', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      expect(
+        fake.manifest('$private/alpha/$folder/latest.json').version,
+        '1.1.0+5',
+      );
+    });
+
+    test('promote --from copies the APK to the public bucket on the server '
+        'and points latest.json at it, the same bytes', () async {
+      expect(
+        await run(['--channel', 'beta', '--mandatory', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      final beta = fake.manifest(betaKey);
+      final apk = fake.objects['$private/beta/$folder/1.1.0/3/app-release.apk'];
+      final before = {
+        for (final MapEntry(:key, :value) in fake.objects.entries)
+          key: [...value],
+      };
+      expect(
+        await run(['promote', '--from', 'beta', '--dry-run']),
+        0,
+        reason: '$err',
+      );
+      expect(fake.objects, before);
+      expect(
+        out.toString(),
+        contains('would copy 1 APK(s) to downloads_app and point latest.json'),
+      );
+
+      fake.log.clear();
+      expect(await run(['promote', '--from', 'beta']), 0, reason: '$err');
+      final latest = fake.manifest(latestKey);
+      expect(latest.version, '1.1.0+3');
+      expect(latest.sha256, beta.sha256);
+      expect(
+        latest.url,
+        '${fake.url}/storage/v1/object/public/$base/1.1.0/3/app-release.apk',
+      );
+      expect(latest.minSupportedBuild, 1);
+      expect(fake.objects['$base/1.1.0/3/app-release.apk'], apk);
+      expect(
+        fake.manifest('$base/1.1.0/3/release.json').toJson(),
+        latest.toJson(),
+      );
+      expect(fake.log.where((l) => l.startsWith('POST /storage/v1/object/')), [
+        'POST /storage/v1/object/copy',
+        'POST /storage/v1/object/$base/1.1.0/3/release.json',
+        'POST /storage/v1/object/$latestKey',
+      ]);
+
+      // A promote that stopped after release.json runs again to the end,
+      // copying nothing.
+      fake.objects[latestKey] = before[latestKey]!;
+      fake.log.clear();
+      expect(await run(['promote', '--from', 'beta']), 0, reason: '$err');
+      expect(fake.manifest(latestKey).toJson(), latest.toJson());
+      expect(fake.log, isNot(contains('POST /storage/v1/object/copy')));
+    });
+
+    test('promote --from never promotes onto another APK of the same '
+        'build', () async {
+      expect(
+        await run(['--channel', 'beta', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      final before = fake.objects[latestKey];
+      const releaseKey = '$base/1.1.0/3/release.json';
+      fake.objects[releaseKey] = utf8.encode(
+        ReleaseManifest.fromJson({
+          ...fake.manifest(betaKey).toJson(),
+          'sha256': 'f' * 64,
+        }).encode(),
+      );
+      expect(await run(['promote', '--from', 'beta']), 1);
+      expect(err.toString(), contains('already exists, for another APK'));
+      expect(fake.objects[latestKey], before);
+
+      // An APK there without its release.json: refused, and said how to fix.
+      fake.objects.remove(releaseKey);
+      fake.objects['$base/1.1.0/3/app-release.apk'] = [1, 2, 3];
+      expect(await run(['promote', '--from', 'beta']), 1);
+      expect(
+        err.toString(),
+        contains('If an earlier promote stopped after this copy, delete'),
+      );
+      expect(fake.objects['$base/1.1.0/3/app-release.apk'], [1, 2, 3]);
+      expect(fake.objects[latestKey], before);
+    });
+
+    test('a channel-only history still pins the signing key', () async {
+      fake.objects.remove(latestKey);
+      expect(
+        await run(['--channel', 'beta', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      expect(await run(['--channel', 'beta', '--notes', 'x'], cert: keyB), 1);
+      expect(
+        err.toString(),
+        contains('signed with a DIFFERENT key from the installed apps'),
+      );
+      expect(fake.manifest(betaKey).version, '1.1.0+3');
+    });
+
+    test('promote --from copies nothing outside the build folder', () async {
+      expect(
+        await run(['--channel', 'beta', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      final beta = fake.manifest(betaKey);
+      fake.objects[betaKey] = utf8.encode(
+        ReleaseManifest.fromJson({
+          ...beta.toJson(),
+          'url': beta.url.replaceFirst('/1.1.0/3/', '/other/'),
+        }).encode(),
+      );
+      expect(await run(['promote', '--from', 'beta']), 1);
+      expect(err.toString(), contains('is not in the build folder'));
+      expect(fake.objects.keys.where((k) => k.startsWith(base)), [latestKey]);
+    });
+  });
+
   test('link prints the published APK without credentials, and fails '
       'clearly before the first release', () async {
     pubspec();
@@ -2666,6 +2854,43 @@ supabase_app_distribution:
         expect(Directory('${app.path}/supabase').existsSync(), isFalse);
       },
     );
+
+    test('--private-channels appends the SQL of private channels', () async {
+      pubspec();
+      File('${package.path}/supabase/app_distribution.sql')
+        ..createSync(recursive: true)
+        ..writeAsStringSync("select 'downloads_app';\n");
+      expect(await init(['--private-channels']), 1);
+      expect(
+        err.toString(),
+        contains('app_distribution_private_channels.sql is missing'),
+      );
+      File(
+        '${package.path}/supabase/app_distribution_private_channels.sql',
+      ).writeAsStringSync('select 2;\n');
+      expect(await init(['--private-channels']), 0, reason: '$err');
+      final migration = Directory(
+        '${app.path}/supabase/migrations',
+      ).listSync().single;
+      expect(
+        File(migration.path).readAsStringSync(),
+        "select 'downloads_app';\n\nselect 2;\n",
+      );
+      expect(out.toString(), contains('private_channels: true'));
+
+      // The setting alone brings it too, as after an upgrade.
+      pubspec(
+        'name: shop\nsupabase_app_distribution:\n  private_channels: true\n',
+      );
+      File(migration.path).deleteSync();
+      expect(await init([]), 0, reason: '$err');
+      expect(
+        File(
+          Directory('${app.path}/supabase/migrations').listSync().single.path,
+        ).readAsStringSync(),
+        "select 'downloads_app';\n\nselect 2;\n",
+      );
+    });
 
     test('fails clearly when the package has no SQL', () async {
       pubspec();

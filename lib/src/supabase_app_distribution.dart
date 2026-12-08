@@ -65,13 +65,15 @@ class SupabaseAppDistribution {
   ///
   /// With a [channel], such as `'beta'`, the app also reads that release
   /// channel's pointer and takes the higher build of the two (see
-  /// [checkForUpdate]).
+  /// [checkForUpdate]); with [privateChannels], from the private bucket, as
+  /// the signed-in user.
   SupabaseAppDistribution(
     this.client, {
     this.bucket = StorageLayout.defaultBucket,
     this.folder,
     this.reportCheckIns = false,
     this.channel,
+    this.privateChannels = false,
   });
 
   /// The Supabase project the releases are published to.
@@ -101,6 +103,13 @@ class SupabaseAppDistribution {
   /// (`<folder>/channels/<channel>/latest.json`), or `null` for production
   /// only. Which users get which channel is up to the app.
   final String? channel;
+
+  /// Whether [channel] is published to the private bucket
+  /// (`private_channels: true` in the publisher's settings). The app then
+  /// reads it with [client]'s session, which Storage answers only for a
+  /// tester of the channel, and downloads its APK through a signed URL valid
+  /// for a minute. Signed out, or not a tester, the app gets production.
+  final bool privateChannels;
 
   static const _channel = MethodChannel('supabase_app_distribution');
 
@@ -294,7 +303,41 @@ class SupabaseAppDistribution {
   Future<ReleaseManifest?> _channelRelease(Map<String, Object?> info) async {
     final name = channel;
     if (name == null) return null;
-    return _latest(info, (folder) => StorageLayout.channel(folder, name));
+    if (!privateChannels) {
+      return _latest(info, (folder) => StorageLayout.channel(folder, name));
+    }
+    // Through the API, with the user's session: Storage serves it to the
+    // channel's testers only, and anything else fails.
+    final folder = StorageLayout.privateFolder(
+      this.folder ?? info['packageName']! as String,
+      name,
+    );
+    final bytes = await client.storage
+        .from(StorageLayout.privateBucket(bucket))
+        .download(StorageLayout.latest(folder));
+    return ReleaseManifest.decode(utf8.decode(bytes));
+  }
+
+  // Where to download [release] from. A private channel's APK has no public
+  // URL: Storage signs one for the signed-in tester, valid for a minute,
+  // enough to start the download; a resume asks for a new one.
+  Future<String> _downloadUrl(ReleaseManifest release) async {
+    final bucket = StorageLayout.privateBucket(this.bucket);
+    final marker = '/storage/v1/object/authenticated/$bucket/';
+    final at = release.url.indexOf(marker);
+    if (at < 0) return release.url;
+    try {
+      return await client.storage
+          .from(bucket)
+          .createSignedUrl(release.url.substring(at + marker.length), 60)
+          .timeout(_timeout);
+    } on Exception catch (e) {
+      throw UpdateException(
+        UpdateFailure.network,
+        'Could not get the link to download version ${release.semver}. '
+        'Try again later. ($e)',
+      );
+    }
   }
 
   // [channel] when its build is above [production], with the higher
@@ -430,6 +473,9 @@ class SupabaseAppDistribution {
   /// background isolate: the second call waits for the first one to end,
   /// reporting its progress, then returns its APK (or downloads it, when the
   /// first one failed).
+  ///
+  /// The APK of a [privateChannels] release is downloaded through a URL
+  /// Storage signs for the signed-in user, valid for a minute.
   ///
   /// Throws [UpdateException].
   Future<File> download(
@@ -602,7 +648,10 @@ class SupabaseAppDistribution {
 
     final client = http.Client();
     try {
-      final request = http.Request('GET', Uri.parse(release.url));
+      final request = http.Request(
+        'GET',
+        Uri.parse(await _downloadUrl(release)),
+      );
       if (received > 0) request.headers['Range'] = 'bytes=$received-';
       final response = await client.send(request).timeout(_timeout);
       final status = response.statusCode;
@@ -659,7 +708,8 @@ class SupabaseAppDistribution {
       throw UpdateException(
         UpdateFailure.network,
         'The download did not finish. Try again with a better connection. '
-        '($e)',
+        // Not the URL a ClientException names: a signed one is a credential.
+        '(${e is http.ClientException ? e.message : e})',
       );
     } finally {
       client.close();

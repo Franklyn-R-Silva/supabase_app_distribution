@@ -84,6 +84,14 @@ profile, a build flavor.
 - Leaving a channel does not take its build back: Android refuses a lower
   build, so the device keeps it until production passes it.
 
+For a [private channel](supabase-setup.md#private-channels), also pass
+`privateChannels: true`. The app then reads the channel from the private
+bucket with the client's session, which Storage answers only for the
+channel's testers, and downloads its APK through a URL Storage signs for the
+user, valid for a minute. Signed out, or no longer a tester, the app gets
+production. A [background download](#downloading-in-the-background) needs a
+signed-in client too.
+
 ## What the user sees
 
 `UpdateGate` checks when the app starts and every time it returns to the

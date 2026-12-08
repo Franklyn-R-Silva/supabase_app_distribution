@@ -48,6 +48,15 @@ class Storage {
   String publicUrl(String path) =>
       '$url/storage/v1/object/public/$bucket/$path';
 
+  /// The URL of an object of the bucket for a signed-in user: the address of
+  /// an APK in the private bucket of private channels.
+  String authenticatedUrl(String path) =>
+      '$url/storage/v1/object/authenticated/$bucket/$path';
+
+  /// Sends the credentials [other] has now, as for another bucket of the
+  /// same project.
+  void useCredentialsOf(Storage other) => _auth = other._auth;
+
   /// Closes the connections, cutting any a timeout left hanging.
   void close() => _client.close(force: true);
 
@@ -121,44 +130,43 @@ class Storage {
   /// through the authenticated endpoint instead. Either way past the CDN:
   /// what the bucket holds now, not a copy it may serve for up to 60 s after
   /// it changed.
-  Future<String?> readPublic(String path, {bool signedIn = false}) =>
-      _net('reading $path', retry: true, () async {
-        final uri =
-            Uri.parse(
-              signedIn
-                  ? '$url/storage/v1/object/authenticated/$bucket/$path'
-                  : publicUrl(path),
-            ).replace(
-              // Supabase's documented Smart CDN bypass: a new query is a new
-              // cache entry, fetched from the bucket.
-              queryParameters: {
-                'cacheNonce': '${DateTime.now().microsecondsSinceEpoch}',
-              },
-            );
-        final response = await _open('GET', uri, {
-          if (signedIn) ..._auth,
-          // Objects are cached for 60 s: a proxy could answer with the
-          // previous publish otherwise.
-          'cache-control': 'no-cache',
-        });
-        final body = await _read(response);
-        if (response.statusCode == 200) return body;
-        // Also 404 inside, but a wrong bucket must not read as "nothing
-        // published yet".
-        if (body.toLowerCase().contains('bucket not found')) {
-          throw PublishException(
-            'The bucket "$bucket" was not found'
-            '${signedIn ? '' : ' through its public URL'}: it is missing, '
-            'misspelled${signedIn ? '' : '\nor not public'}. Check --bucket or '
-            '`bucket:` under `supabase_app_distribution:` in\npubspec.yaml, '
-            'or run `dart run supabase_app_distribution init`.',
+  Future<String?> readPublic(String path, {bool signedIn = false}) => _net(
+    'reading $path',
+    retry: true,
+    () async {
+      final uri = Uri.parse(signedIn ? authenticatedUrl(path) : publicUrl(path))
+          .replace(
+            // Supabase's documented Smart CDN bypass: a new query is a new
+            // cache entry, fetched from the bucket.
+            queryParameters: {
+              'cacheNonce': '${DateTime.now().microsecondsSinceEpoch}',
+            },
           );
-        }
-        if (_status(response.statusCode, body) == 404) return null;
-        throw PublishException(
-          'Could not read $uri (HTTP ${response.statusCode}).\n${cut(body)}',
-        );
+      final response = await _open('GET', uri, {
+        if (signedIn) ..._auth,
+        // Objects are cached for 60 s: a proxy could answer with the
+        // previous publish otherwise.
+        'cache-control': 'no-cache',
       });
+      final body = await _read(response);
+      if (response.statusCode == 200) return body;
+      // Also 404 inside, but a wrong bucket must not read as "nothing
+      // published yet".
+      if (body.toLowerCase().contains('bucket not found')) {
+        throw PublishException(
+          'The bucket "$bucket" was not found'
+          '${signedIn ? '' : ' through its public URL'}: it is missing, '
+          'misspelled${signedIn ? '' : '\nor not public'}. Check --bucket or '
+          '`bucket:` under `supabase_app_distribution:` in\npubspec.yaml, '
+          'or run `dart run supabase_app_distribution init`.',
+        );
+      }
+      if (_status(response.statusCode, body) == 404) return null;
+      throw PublishException(
+        'Could not read $uri (HTTP ${response.statusCode}).\n${cut(body)}',
+      );
+    },
+  );
 
   /// Uploads the APK [file] to [path], failing if it exists.
   ///
@@ -309,13 +317,19 @@ class Storage {
   /// the pointer moves.
   ///
   /// `Range: bytes=0-0` because HEAD answered 400 on a self-hosted instance,
-  /// and Content-Range carries the total size for free.
-  Future<void> verifyApk(String path, int size) =>
+  /// and Content-Range carries the total size for free. With [signedIn],
+  /// through [authenticatedUrl], as the private bucket has no public URL.
+  Future<void> verifyApk(String path, int size, {bool signedIn = false}) =>
       _net('checking $path', retry: true, () async {
-        final response = await _open('GET', Uri.parse(publicUrl(path)), {
-          'range': 'bytes=0-0',
-          'cache-control': 'no-cache',
-        });
+        final response = await _open(
+          'GET',
+          Uri.parse(signedIn ? authenticatedUrl(path) : publicUrl(path)),
+          {
+            if (signedIn) ..._auth,
+            'range': 'bytes=0-0',
+            'cache-control': 'no-cache',
+          },
+        );
         final ok = response.statusCode >= 200 && response.statusCode < 300;
         // On success, do not download the APK a server ignoring Range sends.
         final body = ok ? '' : await _read(response);
@@ -327,7 +341,10 @@ class Storage {
           expected: size,
         );
         if (problem != null) {
-          throw PublishException('$problem\n${publicUrl(path)}\n${cut(body)}');
+          throw PublishException(
+            '$problem\n${signedIn ? authenticatedUrl(path) : publicUrl(path)}'
+            '\n${cut(body)}',
+          );
         }
       });
 
@@ -377,6 +394,31 @@ class Storage {
       if (page.length < limit) return entries;
     }
   }
+
+  /// Copies the object [from] of this bucket to [to] in the bucket
+  /// [toBucket], on the server: the bytes stay the same. Fails when [to]
+  /// exists, as the publisher may not overwrite an APK.
+  Future<void> copy(String from, String toBucket, String to) =>
+      _net('copying $from', () async {
+        final response = await _open(
+          'POST',
+          Uri.parse('$url/storage/v1/object/copy'),
+          {..._auth, 'content-type': 'application/json'},
+          utf8.encode(
+            jsonEncode({
+              'bucketId': bucket,
+              'sourceKey': from,
+              'destinationBucket': toBucket,
+              'destinationKey': to,
+            }),
+          ),
+        );
+        final body = await _read(response);
+        if (response.statusCode < 300) return;
+        throw PublishException(
+          explainHttpError(response.statusCode, body, 0, toBucket),
+        );
+      });
 
   /// Deletes [paths] in one request, and fails unless Storage deleted all of
   /// them.

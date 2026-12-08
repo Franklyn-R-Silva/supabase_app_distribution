@@ -3,7 +3,8 @@
 -- the default grants of older Supabase projects and the bucket as shipped,
 -- then without the grants and with the bucket literal replaced, as `init`
 -- does. psql variables: default_grants (on/off), bucket (the name the script
--- under test uses) and script (its path). The first part stands in for what a
+-- under test uses), script (its path) and private_script (the path of the
+-- private channels script). The first part stands in for what a
 -- Supabase project already has; it is not part of what users install.
 
 set client_min_messages = warning;
@@ -57,13 +58,21 @@ create table storage.objects (
   owner_id  text,
   unique (bucket_id, name)
 );
--- As Supabase defines it: the last part of the path.
+-- As Supabase defines them: the last part of the path, and the folders.
 create function storage.filename(name text) returns text language plpgsql as $$
 declare
   _parts text[];
 begin
   select string_to_array(name, '/') into _parts;
   return _parts[array_length(_parts, 1)];
+end
+$$;
+create function storage.foldername(name text) returns text[] language plpgsql as $$
+declare
+  _parts text[];
+begin
+  select string_to_array(name, '/') into _parts;
+  return _parts[1:array_length(_parts, 1) - 1];
 end
 $$;
 alter table storage.buckets enable row level security;
@@ -685,6 +694,258 @@ begin
   perform test.act_as('authenticated', md5('alice')::uuid);
   assert (select devices from public.app_distribution_fleet where folder = 'com.example.app' and build = 43) = 2,
          'device-2 is counted again';
+  perform test.act_as('postgres');
+end
+$$;
+
+-- =============================================================================
+-- Private channels
+-- =============================================================================
+
+\echo '== install the private channels script, then install it again'
+\i :private_script
+\i :private_script
+
+create function test.private() returns text language sql stable as $$
+  select test.bucket() || '_private'
+$$;
+
+-- The objects of the private bucket the current role reads. Dynamic, as a
+-- SQL function would keep the plan, and so the policies, of the first role
+-- that called it.
+create function test.private_names() returns text[] language plpgsql as $$
+declare
+  v_names text[];
+begin
+  execute format($q$select coalesce(array_agg(name order by name), '{}') from storage.objects where bucket_id = %L$q$,
+                 test.private())
+     into v_names;
+  return v_names;
+end
+$$;
+
+-- Whether the current role overwrites, deletes or uploads anything in the
+-- private bucket.
+create function test.private_writable() returns boolean language plpgsql as $$
+begin
+  if test.rows(format($q$update storage.objects set owner_id = 'evil' where bucket_id = %L$q$, test.private())) > 0
+     or test.rows(format('delete from storage.objects where bucket_id = %L', test.private())) > 0 then
+    return true;
+  end if;
+  insert into storage.objects (bucket_id, name) values (test.private(), 'beta/probe/' || gen_random_uuid());
+  return true;
+exception when insufficient_privilege then
+  return false;
+end
+$$;
+
+do $$
+declare
+  v_all text := 'select, insert, update, delete, truncate, references, trigger';
+begin
+  assert public.app_distribution_private_bucket() = test.private(), 'the private bucket is named after the public one';
+  assert (select not public and file_size_limit is null
+                 and allowed_mime_types = array['application/vnd.android.package-archive', 'application/json']
+            from storage.buckets where id = test.private() and name = test.private()),
+         'a private bucket for APKs and JSON';
+  assert (select count(*) from storage.buckets) = 3, 'one more bucket';
+  assert (select relrowsecurity from pg_class where oid = 'public.app_distribution_testers'::regclass), 'RLS on testers';
+  assert (select string_agg(policyname || ':' || cmd || ':' || array_to_string(roles, ','), ' ')
+            from pg_policies where tablename = 'app_distribution_testers')
+         = 'app_distribution: testers read their own rows:SELECT:authenticated',
+         'one policy on testers: reading';
+  assert (select string_agg(policyname || ':' || permissive || ':' || cmd || ':' || array_to_string(roles, ','), ' ' order by policyname)
+            from pg_policies
+           where schemaname = 'storage' and tablename = 'objects' and policyname ~ 'private|testers')
+         = 'app_distribution: no anon in private channels:RESTRICTIVE:ALL:anon '
+           'app_distribution: only publishers delete private channels:RESTRICTIVE:DELETE:authenticated '
+           'app_distribution: only publishers overwrite private pointers:RESTRICTIVE:UPDATE:authenticated '
+           'app_distribution: only publishers upload private channels:RESTRICTIVE:INSERT:authenticated '
+           'app_distribution: only testers and publishers read private:RESTRICTIVE:SELECT:authenticated '
+           'app_distribution: publishers manage private channels:PERMISSIVE:ALL:authenticated '
+           'app_distribution: testers read their channels:PERMISSIVE:SELECT:authenticated',
+         'the private bucket''s policies, no duplicates';
+  assert (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects') = 17,
+         'seven more policies on storage.objects';
+  assert not has_table_privilege('anon', 'public.app_distribution_testers', v_all), 'anon has no privilege on testers';
+  assert has_table_privilege('authenticated', 'public.app_distribution_testers', 'select')
+         and not has_table_privilege('authenticated', 'public.app_distribution_testers',
+                                     'insert, update, delete, truncate, references, trigger'),
+         'authenticated only reads testers';
+  assert (select string_agg(a.privilege_type, ' ' order by a.privilege_type)
+            from pg_class c, aclexplode(c.relacl) a
+           where c.oid = 'public.app_distribution_testers'::regclass and a.grantee = 'service_role'::regrole)
+         = 'DELETE INSERT SELECT UPDATE',
+         'service_role manages testers';
+  assert (select not prosecdef and 'search_path=""' = any (proconfig) from pg_proc
+           where oid = 'public.app_distribution_private_bucket()'::regprocedure),
+         'app_distribution_private_bucket runs as its caller, with an empty search_path';
+  assert has_function_privilege('anon', 'public.app_distribution_private_bucket()', 'execute')
+         and has_function_privilege('authenticated', 'public.app_distribution_private_bucket()', 'execute'),
+         'anon and authenticated may call app_distribution_private_bucket, as the policies do';
+end
+$$;
+
+\echo '== a tester is added by e-mail, to a channel with a plain name'
+insert into auth.users (id, email) values (md5('dave')::uuid, 'dave@example.com');
+do $$
+declare
+  v_name text;
+begin
+  insert into public.app_distribution_testers (user_id, channel)
+  select id, 'beta' from auth.users where email = lower('Bob@Example.com');
+  insert into public.app_distribution_testers (user_id, channel) values (md5('dave')::uuid, 'alpha');
+  foreach v_name in array array['Beta', '../beta', 'beta/x', '', '-beta', repeat('a', 33)] loop
+    perform test.expect_error(
+      format('insert into public.app_distribution_testers (user_id, channel) values (%L, %L)', md5('dave')::uuid, v_name),
+      '23514');
+  end loop;
+  insert into storage.objects (bucket_id, name)
+  select test.private(), n
+    from unnest(array['beta/com.example.app/latest.json', 'beta/com.example.app/1.0.0/5/app-release.apk',
+                      'alpha/com.example.app/latest.json', 'loose.json']) n;
+  insert into storage.objects (bucket_id, name) values (test.bucket(), 'beta/x');
+end
+$$;
+
+\echo '== a tester reads their own rows and their channel''s objects, and writes nothing'
+do $$
+begin
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  assert (select array_agg(channel) from public.app_distribution_testers) = array['beta'], 'bob reads his own row only';
+  assert test.private_names() = array['beta/com.example.app/1.0.0/5/app-release.apk', 'beta/com.example.app/latest.json'],
+         'bob reads beta, not alpha or the bucket''s root';
+  assert test.rows(format($q$select from storage.objects where bucket_id = %L and name = 'beta/x'$q$, test.bucket())) = 0,
+         'nor a beta/ folder of another bucket';
+  perform test.expect_error(format($q$select test.upsert(%L, 'beta/com.example.app/latest.json')$q$, test.private()), '42501');
+  assert not test.private_writable(), 'bob writes nothing in the private bucket';
+  perform test.expect_error(format($q$select test.upsert(%L, 'com.example.app/latest.json')$q$, test.bucket()), '42501');
+  perform test.expect_error(
+    format('insert into public.app_distribution_testers (user_id, channel) values (%L, %L)', md5('bob')::uuid, 'alpha'),
+    '42501');
+  perform test.expect_error('delete from public.app_distribution_testers', '42501');
+  perform test.act_as('postgres');
+end
+$$;
+
+\echo '== other users, anonymous sign-ins and anon read and write nothing in the private bucket'
+do $$
+declare
+  v_as record;
+begin
+  for v_as in select * from (values ('authenticated', md5('anonymous')::uuid), ('anon', null)) v(role, user_id) loop
+    perform test.act_as(v_as.role, v_as.user_id);
+    assert test.private_names() = '{}', format('%s reads nothing', v_as.role);
+    assert not test.private_writable(), format('%s writes nothing', v_as.role);
+    perform test.act_as('postgres');
+  end loop;
+  perform test.act_as('authenticated', md5('anonymous')::uuid);
+  assert not exists (select from public.app_distribution_testers), 'a non-tester reads no one''s rows';
+  perform test.act_as('anon');
+  perform test.expect_error('select * from public.app_distribution_testers', '42501');
+  perform test.act_as('postgres');
+end
+$$;
+
+\echo '== a publisher lists, uploads, upserts a channel''s latest.json and deletes there, but replaces no APK'
+do $$
+begin
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  assert cardinality(test.private_names()) = 4, 'alice lists every channel';
+  assert not exists (select from public.app_distribution_testers), 'a publisher is no tester: she reads no one''s rows';
+  insert into storage.objects (bucket_id, name) values (test.private(), 'beta/com.example.app/1.0.0/6/app-release.apk');
+  perform test.upsert(test.private(), 'beta/com.example.app/latest.json');
+  assert (select owner_id from storage.objects
+           where bucket_id = test.private() and name = 'beta/com.example.app/latest.json') = 'replaced',
+         'the upsert replaces the channel''s latest.json';
+  perform test.expect_error(format($q$select test.upsert(%L, 'beta/com.example.app/1.0.0/5/app-release.apk')$q$,
+                                   test.private()), '42501');
+  assert test.rows(format($q$delete from storage.objects where bucket_id = %L and name like '%%/6/%%'$q$,
+                          test.private())) = 1,
+         'she deletes';
+  -- The public bucket works as before.
+  perform test.upsert(test.bucket(), 'com.example.app/latest.json');
+  perform test.act_as('postgres');
+end
+$$;
+
+\echo '== a broad policy the project already has does not open the private bucket'
+begin;
+create policy "test: anyone does anything" on storage.objects for all to public using (true) with check (true);
+do $$
+declare
+  v_as record;
+begin
+  for v_as in select * from (values ('authenticated', md5('bob')::uuid), ('authenticated', md5('anonymous')::uuid),
+                                    ('anon', null)) v(role, user_id) loop
+    perform test.act_as(v_as.role, v_as.user_id);
+    assert test.private_names() = case when v_as.user_id is not distinct from md5('bob')::uuid
+                                       then array['beta/com.example.app/1.0.0/5/app-release.apk',
+                                                  'beta/com.example.app/latest.json']
+                                       else '{}' end,
+           format('%s (%s) reads only the channel it tests', v_as.role, v_as.user_id);
+    assert not test.private_writable(), format('%s (%s) writes nothing there', v_as.role, v_as.user_id);
+    -- The public bucket's reads follow the project's policies, as before.
+    assert exists (select from storage.objects where bucket_id = test.bucket()), format('%s reads the public bucket', v_as.role);
+    perform test.act_as('postgres');
+  end loop;
+end
+$$;
+rollback;
+
+-- As for the public bucket: the restrictive policies would hide a broken
+-- permissive one.
+\echo '== without the restrictive policies, still only testers read a channel and only publishers write'
+begin;
+drop policy "app_distribution: only testers and publishers read private" on storage.objects;
+drop policy "app_distribution: only publishers upload private channels" on storage.objects;
+drop policy "app_distribution: only publishers overwrite private pointers" on storage.objects;
+drop policy "app_distribution: only publishers delete private channels" on storage.objects;
+drop policy "app_distribution: no anon in private channels" on storage.objects;
+do $$
+declare
+  v_as record;
+begin
+  for v_as in select * from (values ('authenticated', md5('bob')::uuid), ('authenticated', md5('dave')::uuid),
+                                    ('authenticated', md5('anonymous')::uuid), ('anon', null)) v(role, user_id) loop
+    perform test.act_as(v_as.role, v_as.user_id);
+    assert test.private_names() = case v_as.user_id
+                                    when md5('bob')::uuid then array['beta/com.example.app/1.0.0/5/app-release.apk',
+                                                                     'beta/com.example.app/latest.json']
+                                    when md5('dave')::uuid then array['alpha/com.example.app/latest.json']
+                                    else '{}' end,
+           format('%s (%s) reads only the channel it tests', v_as.role, v_as.user_id);
+    assert not test.private_writable(), format('%s (%s) writes nothing there', v_as.role, v_as.user_id);
+    perform test.act_as('postgres');
+  end loop;
+end
+$$;
+rollback;
+
+\echo '== a tester removed, or whose account is deleted, reads nothing on the next request'
+do $$
+begin
+  delete from public.app_distribution_testers where user_id = md5('bob')::uuid and channel = 'beta';
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  assert test.private_names() = '{}', 'bob reads nothing once removed';
+  perform test.act_as('postgres');
+  delete from auth.users where id = md5('dave')::uuid;
+  assert not exists (select from public.app_distribution_testers where user_id = md5('dave')::uuid),
+         'dave''s rows go with his account';
+end
+$$;
+
+\echo '== running the private channels script again keeps the testers, and the bucket private'
+insert into public.app_distribution_testers (user_id, channel) values (md5('bob')::uuid, 'beta');
+update storage.buckets set public = true, file_size_limit = 1000 where id = test.private();
+\i :private_script
+do $$
+begin
+  assert (select array_agg(channel) from public.app_distribution_testers) = array['beta'], 'the testers are kept';
+  assert (select not public and file_size_limit = 1000 from storage.buckets where id = test.private()),
+         'the bucket is private again and keeps its limits';
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  assert cardinality(test.private_names()) = 2, 'bob reads beta again';
   perform test.act_as('postgres');
 end
 $$;

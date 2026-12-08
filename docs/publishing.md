@@ -159,7 +159,8 @@ unknown apps** for the app itself too (see
 | `-h`, `--help` | Usage. |
 
 `dart run supabase_app_distribution init [--bucket <name>]` sets up the bucket
-and the SQL, as described above. `dart run supabase_app_distribution link
+and the SQL, as described above; with `--private-channels`, also the private
+bucket and the testers of [private channels](supabase-setup.md#private-channels). `dart run supabase_app_distribution link
 [--bucket <name>]` prints the install link (see [First install](#first-install)).
 `rollout <percent>`, `promote` and `halt` raise, finish and stop a staged
 rollout (see [Staged rollouts](#staged-rollouts)); `promote --from <channel>`
@@ -177,6 +178,7 @@ supabase_app_distribution:
   build_command: fvm flutter build apk --release --flavor prod
   apk_path: build/app/outputs/flutter-apk/app-prod-release.apk
   prune_keep: 3                    # default: off
+  private_channels: true           # default: false
 ```
 
 - **`folder`**: where the app's releases live in the bucket. The default is
@@ -195,6 +197,9 @@ supabase_app_distribution:
   colons). Not a secret: every APK carries it.
 - **`prune_keep`**: prunes old builds after every publish (see
   [Freeing space](#freeing-space)).
+- **`private_channels`**: `--channel` publishes to the private bucket, for
+  testers only, and every publish counts its builds (see
+  [Private channels](supabase-setup.md#private-channels)).
 
 ## One APK per ABI
 
@@ -618,6 +623,12 @@ dart run supabase_app_distribution promote --from beta   # give that release to 
 - `prune` keeps the build each channel points at.
 - A channel only hides the release from apps that do not follow it: like
   everything in the public bucket, anyone who knows its name can download it.
+  With `private_channels: true` in `pubspec.yaml`, `--channel` publishes to a
+  private bucket instead, which only the channel's signed-in testers can read
+  (see [Private channels](supabase-setup.md#private-channels)). There,
+  `promote --from` has Storage copy the APKs to the public bucket, the same
+  bytes, before it moves `latest.json`. `prune` covers the public bucket
+  only.
 
 ## Rolling back
 

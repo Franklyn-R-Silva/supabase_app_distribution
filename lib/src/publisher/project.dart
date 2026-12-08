@@ -34,6 +34,7 @@ const List<String> pubspecOptionKeys = [
   'apk_path',
   'prune_keep',
   'split_per_abi',
+  'private_channels',
 ];
 
 /// Reads a `.env` file of `KEY=value` lines.
@@ -269,14 +270,14 @@ Map<String, String> readPubspecOptions(String pubspec) {
       );
     }
     // A switch, not a text: kept as `true` or `false` with the other options.
-    if (key == 'split_per_abi') {
+    if (key == 'split_per_abi' || key == 'private_channels') {
       if (value is! bool) {
-        throw const PublishException(
-          '`split_per_abi` under `supabase_app_distribution:` in pubspec.yaml '
-          'must be true or false.',
+        throw PublishException(
+          '`$key` under `supabase_app_distribution:` in pubspec.yaml must be '
+          'true or false.',
         );
       }
-      options['split_per_abi'] = '$value';
+      options[key as String] = '$value';
       continue;
     }
     // A count may be a YAML number; other values stay text, as 1.10 is 1.1.
