@@ -880,6 +880,26 @@ supabase_app_distribution:
     expect(err.toString(), contains('The APK is com.example.other'));
   });
 
+  test('records the APK package and refuses another one in the same '
+      'folder', () async {
+    const latest = 'downloads_app/$folder/latest.json';
+    // With folder: set, the applicationId is not compared.
+    pubspec(
+      'name: shop\nversion: 1.0.0+3\n'
+      'supabase_app_distribution:\n  folder: $folder\n',
+    );
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    expect(fake.manifest(latest).packageName, folder);
+
+    // A flavor's APK, published to the production folder.
+    expect(await run(['--notes', 'x'], package: '$folder.dev'), 1);
+    expect(
+      err.toString(),
+      contains('The APK is $folder.dev, but the release published'),
+    );
+    expect(fake.manifest(latest).build, 3);
+  });
+
   test('without aapt2, stops once a release is out and warns before', () async {
     pubspec();
     expect(await run(['--notes', 'x'], aapt2: false), 0, reason: '$err');

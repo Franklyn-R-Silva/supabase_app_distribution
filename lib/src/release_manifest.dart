@@ -66,6 +66,7 @@ class ReleaseManifest {
     this.notes = '',
     this.minSupportedBuild,
     this.signingCertSha256,
+    this.packageName,
     this.apks = const {},
     this.rolloutPercent,
   });
@@ -109,6 +110,7 @@ class ReleaseManifest {
       // Absent means optional: only a release someone marked blocks the app.
       minSupportedBuild: _int(json['minSupportedBuild']),
       signingCertSha256: _text(json['signingCertSha256'])?.toLowerCase(),
+      packageName: _text(json['packageName']),
       apks: {
         if (json['apks'] case final Map<String, Object?> apks)
           for (final MapEntry(:key, :value) in apks.entries)
@@ -165,6 +167,12 @@ class ReleaseManifest {
   /// APK signed with another key (Android would refuse to install it).
   final String? signingCertSha256;
 
+  /// The Android package of the APK, such as `com.example.app`, so the next
+  /// publish to the same folder can refuse another app's APK (the app would
+  /// download it and fail to install it). Absent from manifests published
+  /// before it, or without aapt2.
+  final String? packageName;
+
   /// The APK of each ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) when the
   /// release was published with `--split-per-abi`, else empty. In the
   /// published manifest, [url], [sha256] and [sizeBytes] are then the
@@ -213,6 +221,7 @@ class ReleaseManifest {
     'notes': notes,
     'minSupportedBuild': minSupportedBuild,
     'signingCertSha256': signingCertSha256,
+    'packageName': ?packageName,
     if (apks.isNotEmpty)
       'apks': {
         for (final MapEntry(:key, :value) in apks.entries)

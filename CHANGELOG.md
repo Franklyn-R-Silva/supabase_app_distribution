@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The manifest records the APK's package in an optional `packageName` field, and the next publish to the same folder refuses an APK of another package, such as another flavor's with `folder:` set, which every installed app would fail to install; apps on 0.1.x skip the field (#105).
 - The prune `prune_keep` runs after a publish always keeps the build `latest.json` named before it, which devices may still read from the CDN for 60 s and which, after a rollback, sits below newer folders; `prune --keep 1` is refused, as `prune_keep: 1` already was (#105).
 - With `--no-build` or `--apk`, when pubspec.yaml lists `.env` as a Flutter asset, the publisher reads the `.env` inside the APK and refuses one that still holds `SUPABASE_PUBLISHER_PASSWORD` or `SUPABASE_SERVICE_ROLE_KEY`: an APK built before the line was removed from `.env` no longer reaches the public bucket (#105).
 - The publisher checks the APK against the key of the published release even when `signing_sha256` is set in pubspec.yaml: a pin copied from a refused APK, or the debug key, no longer lets a key the installed apps do not have through; `--allow-new-signing-key` is needed when the APK differs from either (#105).

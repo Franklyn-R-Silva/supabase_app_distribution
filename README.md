@@ -229,7 +229,8 @@ Studio.
   "publishedAt": "2026-12-07",
   "notes": "- Fixes the login on slow networks.",
   "minSupportedBuild": 10,
-  "signingCertSha256": "7d37b1..."
+  "signingCertSha256": "7d37b1...",
+  "packageName": "com.example.app"
 }
 ```
 
@@ -241,6 +242,8 @@ Studio.
   optional.
 - `signingCertSha256` lets the next publish refuse an APK signed with another
   key.
+- `packageName` (optional) lets the next publish refuse another app's APK,
+  such as another flavor's, in the same folder.
 - `apks` (optional, written by `--split-per-abi`) has the `url`, `sha256` and
   `sizeBytes` of each ABI's APK, and apps that know it prefer it over the
   top-level fields, which are the `arm64-v8a` APK's. A hand edit changes or

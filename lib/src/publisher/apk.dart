@@ -213,12 +213,14 @@ Future<({String package, int versionCode})> readApkBadging(
 
 /// Why [badging] does not fit the release being published, or `null` when it
 /// does. A null [build] skips the versionCode check; [folderFromGradle] means
-/// the folder is the applicationId, so the package must be the same.
+/// the folder is the applicationId, so the package must be the same, as it
+/// must be [publishedPackage], the package of the release in the folder.
 String? explainApkMismatch({
   required ({String package, int versionCode}) badging,
   required int? build,
   required String folder,
   required bool folderFromGradle,
+  String? publishedPackage,
 }) {
   if (build != null && badging.versionCode != build) {
     return 'The APK has versionCode ${badging.versionCode}, but this publish '
@@ -238,6 +240,15 @@ String? explainApkMismatch({
         'published to. The app looks for its releases\nunder its own package '
         'name, so it would never see this one. Publish the right APK,\nor set '
         '`folder:` under `supabase_app_distribution:` in pubspec.yaml.';
+  }
+  if (publishedPackage != null && badging.package != publishedPackage) {
+    return 'The APK is ${badging.package}, but the release published to '
+        '$folder is\n$publishedPackage. The installed apps would download it '
+        'and fail to install it, as\nthey only install their own package '
+        '(with a forced update, none could be used).\nPublish the APK of '
+        '$publishedPackage (with flavors, its own --apk or apk_path),\nor '
+        'publish this one to another `folder:` under '
+        '`supabase_app_distribution:`.';
   }
   return null;
 }

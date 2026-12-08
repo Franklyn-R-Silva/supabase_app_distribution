@@ -456,6 +456,7 @@ class Publisher {
           if (auth != null) await _signIn(storage, auth, app.settings);
         }
       }
+      String? package;
       final apks =
           <
             ({
@@ -489,13 +490,15 @@ class Publisher {
           );
         }
 
-        await _checkApk(
+        // Recorded for the next publish; each ABI's APK has the same one.
+        package = await _checkApk(
           apk,
           // The APK on disk predates the build a real run would make.
           build: dryRun && building ? null : buildNumber,
           folder: folder,
           folderFromGradle: app.config['folder'] == null,
           published: published != null,
+          publishedPackage: published?.packageName,
         );
         // An APK built before carries the .env of that day, not today's.
         if (!building && app.bundlesDotEnv) {
@@ -549,6 +552,7 @@ class Publisher {
         notes: notes,
         minSupportedBuild: minSupported,
         signingCertSha256: top.cert,
+        packageName: package,
         apks: {
           for (final a in apks)
             ?a.abi: (
@@ -814,14 +818,16 @@ class Publisher {
     }
   }
 
-  /// Refuses an APK whose versionCode is not [build] (null: not checked) or,
-  /// with [folderFromGradle], whose package is not [folder].
-  Future<void> _checkApk(
+  /// Refuses an APK whose versionCode is not [build] (null: not checked),
+  /// whose package is not [publishedPackage] or, with [folderFromGradle], not
+  /// [folder]. Returns the package, or `null` when aapt2 cannot run.
+  Future<String?> _checkApk(
     File apk, {
     required int? build,
     required String folder,
     required bool folderFromGradle,
     required bool published,
+    required String? publishedPackage,
   }) async {
     final ({String package, int versionCode}) badging;
     try {
@@ -841,16 +847,18 @@ class Publisher {
       out.writeln(
         'warning: ${e.message}\nThe versionCode of the APK was not checked.',
       );
-      return;
+      return null;
     }
     final problem = explainApkMismatch(
       badging: badging,
       build: build,
       folder: folder,
       folderFromGradle: folderFromGradle,
+      publishedPackage: publishedPackage,
     );
     if (problem != null) throw PublishException('${apk.path}:\n$problem');
     out.writeln('APK ${badging.package}, versionCode ${badging.versionCode}.');
+    return badging.package;
   }
 
   /// The signing key to record in the manifest, after refusing one that

@@ -107,6 +107,16 @@ void main() {
     expect(explain(13, 'com.a'), contains('versionCode 12, but this publish'));
     expect(explain(12, 'com.b'), contains('The APK is com.a'));
     expect(explain(12, 'custom', gradle: false), isNull);
+    expect(
+      explainApkMismatch(
+        badging: badging,
+        build: 12,
+        folder: 'custom',
+        folderFromGradle: false,
+        publishedPackage: 'com.b',
+      ),
+      contains('The APK is com.a, but the release published to custom'),
+    );
   });
 
   test('findBuildTool finds aapt2 next to apksigner', () {

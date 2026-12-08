@@ -71,8 +71,9 @@ In this order, and each step stops the publish when it fails:
 4. Writes the new build number to `pubspec.yaml` if it changed, and builds:
    `flutter build apk --release`, or your `build_command`.
 5. Checks the APK with `aapt2`: its versionCode must be the build being
-   published, and, when the folder is the default, its package must be the
-   `applicationId`. Then checks its signing key (see below).
+   published, and its package must be the one the published release
+   recorded and, when the folder is the default, the `applicationId`. Then
+   checks its signing key (see below).
 6. Uploads `<folder>/<semver>/<build>/app-release.apk` (in 6 MB resumable
    chunks above 6 MB), or one `app-<abi>-release.apk` per ABI with
    `--split-per-abi`, and reads it back through its public URL to confirm the
