@@ -51,9 +51,8 @@ void main() {
     tearDown(() => dir.deleteSync(recursive: true));
 
     String tool(String sdk, String version) {
-      final name = Platform.isWindows ? 'apksigner.bat' : 'apksigner';
       return (File(
-        '${dir.path}/$sdk/build-tools/$version/$name',
+        '${dir.path}/$sdk/build-tools/$version/lib/apksigner.jar',
       )..createSync(recursive: true)).path;
     }
 
@@ -63,7 +62,7 @@ void main() {
       expect(
         findBuildTool(dir.path, {
           'ANDROID_HOME': '${dir.path}/sdk',
-        }, 'apksigner'),
+        }, 'lib/apksigner.jar'),
         newest,
       );
     });
@@ -73,8 +72,11 @@ void main() {
       File('${dir.path}/android/local.properties')
         ..createSync(recursive: true)
         ..writeAsStringSync('sdk.dir=${dir.path}/from_properties\n');
-      expect(findBuildTool(dir.path, {}, 'apksigner'), found);
-      expect(findBuildTool('${dir.path}/nowhere', {}, 'apksigner'), isNull);
+      expect(findBuildTool(dir.path, {}, 'lib/apksigner.jar'), found);
+      expect(
+        findBuildTool('${dir.path}/nowhere', {}, 'lib/apksigner.jar'),
+        isNull,
+      );
     });
   });
 
@@ -114,7 +116,7 @@ void main() {
     final aapt2 = File('${dir.path}/build-tools/35.0.0/$name')
       ..createSync(recursive: true);
     expect(
-      findBuildTool('/nowhere', {'ANDROID_HOME': dir.path}, 'aapt2'),
+      findBuildTool('/nowhere', {'ANDROID_HOME': dir.path}, name),
       aapt2.path,
     );
   });

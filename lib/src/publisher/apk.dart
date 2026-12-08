@@ -42,8 +42,8 @@ String? explainSigningMismatch({
       '(each one reinstalls by hand), rerun with --allow-new-signing-key.';
 }
 
-/// A [tool] of the Android SDK build-tools (`apksigner`, `aapt2`), preferring
-/// the newest build-tools.
+/// A [tool] of the Android SDK build-tools (such as `aapt2` or
+/// `lib/apksigner.jar`), preferring the newest build-tools.
 ///
 /// Looks in `ANDROID_SDK_ROOT`, `ANDROID_HOME` and the `sdk.dir` of
 /// `android/local.properties`, which Flutter writes in every checkout that
@@ -66,11 +66,6 @@ String? findBuildTool(
     if (sdk != null && sdk.isNotEmpty) roots.add(sdk);
   }
 
-  final name = !Platform.isWindows
-      ? tool
-      : tool == 'apksigner'
-      ? '$tool.bat'
-      : '$tool.exe';
   for (final root in roots) {
     final tools = Directory('$root/build-tools');
     if (!tools.existsSync()) continue;
@@ -78,7 +73,7 @@ String? findBuildTool(
     final versions = tools.listSync().whereType<Directory>().toList()
       ..sort((a, b) => _major(b.path).compareTo(_major(a.path)));
     for (final version in versions) {
-      final file = File('${version.path}/$name');
+      final file = File('${version.path}/$tool');
       if (file.existsSync()) return file.path;
     }
   }
@@ -94,25 +89,6 @@ String? javaFromFlutterDoctor(String output) => RegExp(
   r'Java binary at:\s*([^\r\n]+)',
 ).firstMatch(output)?.group(1)?.trim();
 
-Map<String, String> _withJava(Map<String, String> environment, String java) {
-  final env = {...environment};
-  if (java == 'java' || java == 'java.exe') {
-    // The Java on PATH works: drop a JAVA_HOME that may point elsewhere.
-    env['JAVA_HOME'] = '';
-    return env;
-  }
-  final bin = File(java).absolute.parent;
-  env['JAVA_HOME'] = bin.parent.path;
-  // The Unix apksigner launcher calls `java` from PATH and ignores JAVA_HOME.
-  final pathKey = env.keys.firstWhere(
-    (k) => k.toUpperCase() == 'PATH',
-    orElse: () => 'PATH',
-  );
-  env[pathKey] =
-      '${bin.path}${Platform.isWindows ? ';' : ':'}${env[pathKey] ?? ''}';
-  return env;
-}
-
 Future<bool> _runs(String java) async {
   try {
     return (await Process.run(java, ['-version'])).exitCode == 0;
@@ -121,15 +97,13 @@ Future<bool> _runs(String java) async {
   }
 }
 
-/// An environment where apksigner finds a working Java: JAVA_HOME, PATH, or
-/// the JDK Flutter uses (Android Studio's), only for that subprocess.
-Future<Map<String, String>> _apksignerEnvironment(
-  Map<String, String> environment,
-) async {
+/// A Java that runs apksigner: JAVA_HOME's, the one on PATH, or the JDK
+/// Flutter uses (Android Studio's).
+Future<String> _java(Map<String, String> environment) async {
   final javaHome = environment['JAVA_HOME'] ?? '';
   final name = Platform.isWindows ? 'java.exe' : 'java';
   for (final java in [if (javaHome.isNotEmpty) '$javaHome/bin/$name', name]) {
-    if (await _runs(java)) return _withJava(environment, java);
+    if (await _runs(java)) return java;
   }
   try {
     final doctor = await Process.run('flutter', [
@@ -138,7 +112,7 @@ Future<Map<String, String>> _apksignerEnvironment(
     ], runInShell: true);
     final java = javaFromFlutterDoctor('${doctor.stdout}');
     if (java != null && File(java).existsSync() && await _runs(java)) {
-      return _withJava(environment, java);
+      return java;
     }
   } on ProcessException {
     // Falls through to the explanation below.
@@ -159,16 +133,19 @@ Future<String> readSigningCert(
   required String appRoot,
   required Map<String, String> environment,
 }) async {
-  final apksigner = findBuildTool(appRoot, environment, 'apksigner');
+  // The jar, not the apksigner launcher: on Windows that is a .bat, which
+  // only runs through cmd, and cmd splits paths with spaces or "&".
+  final apksigner = findBuildTool(appRoot, environment, 'lib/apksigner.jar');
   if (apksigner == null) {
     throw const BuildToolUnavailable('apksigner not found. $_sdkHint');
   }
-  final result = await Process.run(
+  final result = await Process.run(await _java(environment), [
+    '-jar',
     apksigner,
-    ['verify', '--print-certs', apk.path],
-    environment: await _apksignerEnvironment(environment),
-    runInShell: true,
-  );
+    'verify',
+    '--print-certs',
+    apk.path,
+  ]);
   final output = '${result.stdout}\n${result.stderr}';
   final digest = RegExp(
     r'certificate SHA-256 digest:\s*([0-9a-fA-F]{64})',
@@ -207,7 +184,11 @@ Future<({String package, int versionCode})> readApkBadging(
   required String appRoot,
   required Map<String, String> environment,
 }) async {
-  final aapt2 = findBuildTool(appRoot, environment, 'aapt2');
+  final aapt2 = findBuildTool(
+    appRoot,
+    environment,
+    Platform.isWindows ? 'aapt2.exe' : 'aapt2',
+  );
   if (aapt2 == null) {
     throw const BuildToolUnavailable('aapt2 not found. $_sdkHint');
   }

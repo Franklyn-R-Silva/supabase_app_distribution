@@ -288,10 +288,13 @@ class SupabaseAppDistribution {
   /// Hands [apk] to Android's package installer.
   ///
   /// On Android 12+ with "Install unknown apps" allowed, the update is silent
-  /// and Android closes the app to replace it, so this may never return; the
-  /// app reopens by itself. Otherwise this returns once the system's
-  /// confirmation is on screen; a cancel or a failure after that is shown by
-  /// Android, not reported here.
+  /// and Android closes the app to replace it, so this may never return. The
+  /// plugin then posts a "tap to open" notification (Android 13+: only with
+  /// the app's `POST_NOTIFICATIONS` permission), and reopens the app only when
+  /// it holds "Display over other apps": Android 10+ blocks the rest (see
+  /// "Reopening after the update" in docs/in-app-updates.md). Otherwise this
+  /// returns once the system's confirmation is on screen; a cancel or a
+  /// failure after that is shown by Android, not reported here.
   ///
   /// Throws [UpdateException], or [UnsupportedError] outside Android.
   Future<void> install(File apk) async {

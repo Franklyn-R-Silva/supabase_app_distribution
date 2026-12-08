@@ -188,8 +188,8 @@ void main() {
         },
     out: out,
     err: err,
-    runCommand: (executable, arguments) async {
-      builds.add([executable, ...arguments].join(' '));
+    runCommand: (commandLine) async {
+      builds.add(commandLine);
       File('${app.path}/$apkPath')
         ..createSync(recursive: true)
         ..writeAsBytesSync(List.filled(apkBytes, 7));
@@ -456,6 +456,11 @@ supabase_app_distribution:
     );
   });
 
+  test('runCommandLine runs build_command as a shell line', () async {
+    // A command with an argument, as `fvm flutter build apk` is.
+    expect(await runCommandLine('exit 3'), 3);
+  });
+
   test('lists the APKs it finds when the build writes elsewhere', () async {
     pubspec();
     const flavored = 'build/app/outputs/flutter-apk/app-prod-release.apk';
@@ -477,7 +482,9 @@ supabase_app_distribution:
     expect(pubspec(''), 'name: shop\nversion: 1.0.0+3\n');
     expect(
       err.toString(),
-      contains("select id from auth.users where email = 'me@example.com'"),
+      contains(
+        "select id from auth.users where email = lower('me@example.com')",
+      ),
     );
     expect(builds, isEmpty);
   });
