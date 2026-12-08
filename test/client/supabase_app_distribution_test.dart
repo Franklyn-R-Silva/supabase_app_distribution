@@ -62,12 +62,16 @@ void main() {
     httpClient: MockClient((_) => throw StateError('unexpected request')),
   );
   late Directory cache;
+  late Directory noBackup;
+  late int installed;
   late List<MethodCall> calls;
   Object? Function(MethodCall call)? onInstall;
   List<String>? supportedAbis;
 
   setUp(() {
     cache = Directory.systemTemp.createTempSync('sad_test');
+    noBackup = Directory.systemTemp.createTempSync('sad_test');
+    installed = 7;
     calls = [];
     onInstall = null;
     supportedAbis = null;
@@ -77,8 +81,9 @@ void main() {
           return switch (call.method) {
             'appInfo' => {
               'packageName': 'com.example.app',
-              'build': 7,
+              'build': installed,
               'cacheDir': cache.path,
+              'noBackupDir': noBackup.path,
               'supportedAbis': supportedAbis,
             },
             'install' => onInstall?.call(call),
@@ -91,6 +96,7 @@ void main() {
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
     cache.deleteSync(recursive: true);
+    noBackup.deleteSync(recursive: true);
   });
 
   group('checkForUpdate', () {
@@ -172,7 +178,6 @@ void main() {
       expect(
         files(),
         unorderedEquals([
-          'supabase_app_distribution.json',
           'other.txt',
           'supabase_app_distribution.apk.part',
           'supabase_app_distribution.apk.${'a' * 64}.part',
@@ -183,20 +188,19 @@ void main() {
 
       lock.writeAsStringSync('$_deadPid 1');
       await check(() => http.Response(_release(build: 7).encode(), 200));
-      expect(
-        files(),
-        unorderedEquals(['supabase_app_distribution.json', 'other.txt']),
-      );
+      expect(files(), ['other.txt']);
     });
 
-    test('is null while nothing is published (Storage answers 400)', () async {
-      final (release, _) = await check(
-        () => http.Response(
-          '{"statusCode":"404","error":"not_found","message":"Object not found"}',
-          400,
-        ),
-      );
-      expect(release, isNull);
+    test('is null while nothing is published (Storage: 400 or 404)', () async {
+      for (final status in [400, 404]) {
+        final (release, _) = await check(
+          () => http.Response(
+            '{"statusCode":"404","error":"not_found","message":"Object not found"}',
+            status,
+          ),
+        );
+        expect(release, isNull, reason: 'HTTP $status');
+      }
     });
 
     test('reports a bucket that does not exist', () async {
@@ -246,6 +250,48 @@ void main() {
         final (release, _) = await check(offline);
         expect(release?.build, 9);
         expect(release?.isRequiredFor(7), isTrue);
+      });
+
+      test('a forced update holds through a badly encoded answer', () async {
+        final forced = _release(build: 9, minSupportedBuild: 9);
+        await check(() => http.Response(forced.encode(), 200));
+        // A captive portal's Latin-1 page labelled UTF-8.
+        final (release, _) = await check(
+          () => http.Response.bytes(
+            [0xC3, 0x28],
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        );
+        expect(release?.build, 9);
+      });
+
+      test('a forced update survives a cache clear', () async {
+        final forced = _release(build: 9, minSupportedBuild: 9);
+        await check(() => http.Response(forced.encode(), 200));
+        for (final file in cache.listSync()) {
+          file.deleteSync(recursive: true);
+        }
+        final (release, _) = await check(offline);
+        expect(release?.build, 9);
+      });
+
+      test('a forced update cached by 0.1.0 is moved, not lost', () async {
+        final old = File(
+          '${cache.path}/supabase_app_distribution.json',
+        )..writeAsStringSync(_release(build: 9, minSupportedBuild: 9).encode());
+        final (release, _) = await check(offline);
+        expect(release?.build, 9);
+        expect(old.existsSync(), isFalse);
+      });
+
+      test('the installed build is never asked to update to itself', () async {
+        // A floor above the release's own build: 8 is still below it.
+        await check(
+          () => http.Response(_release(minSupportedBuild: 10).encode(), 200),
+        );
+        installed = 8;
+        await expectLater(check(offline), failsOnNetwork());
       });
 
       test('an optional update seen before does not', () async {

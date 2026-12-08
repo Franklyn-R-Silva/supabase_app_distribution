@@ -109,7 +109,15 @@ class SupabaseAppDistribution {
     if (!_isAndroid) return null;
     final info = await _info;
     final installed = info['build']! as int;
-    final saved = File('${info['cacheDir']}/supabase_app_distribution.json');
+    // Not in the cache: cleaners wipe it, and a required update must hold
+    // through days offline.
+    final saved = File('${info['noBackupDir']}/supabase_app_distribution.json');
+    // Moved from 0.1.0's place, so an app updated while offline keeps it.
+    await _quietly(
+      () => File(
+        '${info['cacheDir']}/supabase_app_distribution.json',
+      ).rename(saved.path),
+    );
 
     final ReleaseManifest? release;
     try {
@@ -202,7 +210,9 @@ class SupabaseAppDistribution {
   // in the body (404 on newer versions). Nothing published yet is not an
   // error, but a wrong bucket name must surface.
   static bool _notPublished(http.Response r) {
-    final body = r.body.toLowerCase();
+    // Not r.body: a bad charset or Content-Type there throws past
+    // checkForUpdate's offline fallback.
+    final body = utf8.decode(r.bodyBytes, allowMalformed: true).toLowerCase();
     if (body.contains('bucket not found')) return false;
     return r.statusCode == 404 ||
         (r.statusCode == 400 && body.contains('not_found'));
