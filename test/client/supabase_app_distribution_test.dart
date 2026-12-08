@@ -755,27 +755,23 @@ void main() {
         });
       });
 
-      test(
-        'stops at the first write a full disk refuses',
-        () async {
-          // Every write to /dev/full fails with ENOSPC, as on a full disk.
-          Link(part().path).createSync('/dev/full');
-          final progress = <int>[];
-          await expectLater(
-            fetch([], progress: progress),
-            throwsA(
-              isA<UpdateException>().having(
-                (e) => e.message,
-                'message',
-                contains('could not be saved'),
-              ),
+      test('stops at the first write a full disk refuses', () async {
+        // Every write to /dev/full fails with ENOSPC, as on a full disk.
+        Link(part().path).createSync('/dev/full');
+        final progress = <int>[];
+        await expectLater(
+          fetch([], progress: progress),
+          throwsA(
+            isA<UpdateException>().having(
+              (e) => e.message,
+              'message',
+              contains('could not be saved'),
             ),
-          );
-          // Not the rest of the APK, only to fail at the end.
-          expect(progress, isEmpty);
-        },
-        skip: Platform.isLinux ? false : 'Needs /dev/full.',
-      );
+          ),
+        );
+        // Not the rest of the APK, only to fail at the end.
+        expect(progress, isEmpty);
+      }, skip: Platform.isLinux ? false : 'Needs /dev/full.');
 
       test('leaves alone a lock someone else took over', () async {
         await download(_release(), () {

@@ -211,7 +211,7 @@ class SupabaseAppDistribution {
   }
 
   // Cache files are a convenience: a disk error must never break the check.
-  static Future<void> _quietly(Future<Object?> Function() io) async {
+  static Future<void> _quietly(Future<void> Function() io) async {
     try {
       await io();
     } on FileSystemException {
