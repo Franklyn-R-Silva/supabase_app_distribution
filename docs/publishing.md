@@ -66,9 +66,11 @@ In this order, and each step stops the publish when it fails:
    (none yet means this is the first release). Then it reads it again from
    the bucket, signed in: the CDN may serve the previous copy for up to 60 s,
    and the build number, the forced-update floor and the signing key must
-   come from the current one. A `--dry-run` without credentials reads only
-   the public URL, with a `cacheNonce` query that gets past the CDN; that
-   query is documented for the Smart CDN only.
+   come from the current one. A `latest.json` the bucket holds but the
+   public URL does not serve stops the publish: devices could not read it.
+   A `--dry-run` without credentials reads only the public URL, with a
+   `cacheNonce` query that gets past the CDN; that query is documented for
+   the Smart CDN only.
 3. Lists the app's build folders, settles the version (see below) and finds
    the release notes.
 4. Writes the new build number to `pubspec.yaml` if it changed, and builds:

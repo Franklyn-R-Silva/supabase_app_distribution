@@ -733,7 +733,19 @@ class Publisher {
     var text = await storage.readPublic(path);
     // A CDN may keep the previous one past cacheNonce, and with it the floor
     // and the signing key a publish a moment ago raised.
-    if (signedIn) text = await storage.readPublic(path, signedIn: true);
+    if (signedIn) {
+      final stored = await storage.readPublic(path, signedIn: true);
+      if (text == null && stored != null) {
+        throw PublishException(
+          '${storage.publicUrl(path)} answers 404, but the bucket holds it: '
+          'devices cannot read\nit. Make the bucket public (Supabase Studio, '
+          'Storage, bucket settings); right after\nthe first publish, the CDN '
+          'may still hold its 404 for a minute: run again.',
+        );
+      }
+      // A policy that hides it from the publisher leaves the public copy.
+      text = stored ?? text;
+    }
     if (text == null) {
       out.writeln(
         'No release in ${storage.bucket}/$folder yet: first publish.',

@@ -34,6 +34,10 @@ class FakeSupabase {
   /// Like [stale], but served to a `cacheNonce` query too: a CDN that keeps
   /// its copy whatever the query string.
   final cached = <String, List<int>>{};
+
+  /// Stored objects a read answers 404 for: `public/<key>` through the public
+  /// URL, `authenticated/<key>` when a policy hides it from the publisher.
+  final hidden = <String>{};
   bool publisher = true;
 
   /// Runs once, right after the first signed-in read of its key: another
@@ -112,6 +116,7 @@ class FakeSupabase {
         return reply(broadcastStatus);
       case 'GET' when path.startsWith(public):
         final key = path.substring(public.length);
+        if (hidden.contains('public/$key')) return reply(400, notFound);
         final nonce = r.uri.queryParameters.containsKey('cacheNonce');
         final data = cached[key] ?? (nonce ? null : stale[key]) ?? objects[key];
         if (data == null) return reply(400, notFound);
@@ -126,7 +131,9 @@ class FakeSupabase {
         return res.close();
       case 'GET' when path.startsWith('${object}authenticated/') && authorized:
         final key = path.substring('${object}authenticated/'.length);
-        final data = objects[key];
+        final data = hidden.contains('authenticated/$key')
+            ? null
+            : objects[key];
         afterFirstRead.remove(key)?.call();
         return data == null
             ? reply(400, notFound)
@@ -834,6 +841,34 @@ supabase_app_distribution:
       fake.log,
       contains('GET /storage/v1/object/public/$base/latest.json'),
     );
+  });
+
+  test('a policy that hides latest.json from the publisher keeps the public '
+      'copy, and one only the publisher sees stops the publish', () async {
+    const base = 'downloads_app/$folder';
+    publish(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 8,
+        url: 'u',
+        sha256: 's',
+        minSupportedBuild: 8,
+        signingCertSha256: keyA,
+      ),
+    );
+    fake.hidden.add('authenticated/$base/latest.json');
+    pubspec('name: shop\nversion: 1.0.0+9\n');
+    expect(await run(['--notes', 'x'], cert: keyB), 1);
+    expect(err.toString(), contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE'));
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    expect(fake.manifest('$base/latest.json').minSupportedBuild, 8);
+
+    fake.hidden
+      ..clear()
+      ..add('public/$base/latest.json');
+    expect(await run(['--notes', 'x']), 1);
+    expect(err.toString(), contains('devices cannot read'));
+    expect(fake.manifest('$base/latest.json').build, 9);
   });
 
   test('without latest.json, the newest release.json keeps the signing pin '
