@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
+import 'package:yaml/yaml.dart';
 
 import '../release_manifest.dart';
 import 'project.dart';
@@ -228,7 +229,7 @@ class Publisher {
   Future<void> _publish(Set<String> flags, Map<String, String> options) async {
     final dryRun = flags.contains('--dry-run');
     final building = !flags.contains('--no-build') && options['--apk'] == null;
-    final app = _loadApp(options);
+    final app = _loadApp(options, refuseBundledSecrets: !dryRun);
     final split =
         flags.contains('--split-per-abi') ||
         app.config['split_per_abi'] == 'true';
@@ -925,7 +926,7 @@ class Publisher {
   }
 
   Future<void> _init(Map<String, String> options) async {
-    final app = _loadApp(options);
+    final app = _loadApp(options, refuseBundledSecrets: true);
     final packageRoot = _packageRoot ?? await _resolvePackageRoot();
     final source = File('$packageRoot/supabase/app_distribution.sql');
     if (!source.existsSync()) {
@@ -1025,7 +1026,7 @@ Next:
     Map<String, String> settings,
     String dotEnvKeys,
   })
-  _loadApp(Map<String, String> options) {
+  _loadApp(Map<String, String> options, {bool refuseBundledSecrets = false}) {
     final file = File('$root/pubspec.yaml');
     if (!file.existsSync()) {
       throw PublishException(
@@ -1041,6 +1042,40 @@ Next:
     final fromFile = dotEnv.existsSync()
         ? parseDotEnv(dotEnv.readAsStringSync())
         : const <String, String>{};
+    // Publish and init, which read the password or secret key. Not link,
+    // prune or a dry run: they upload no APK, and prune must stay free to
+    // delete builds that already carry a key.
+    final secrets = [
+      if (refuseBundledSecrets)
+        for (final key in const [
+          'SUPABASE_PUBLISHER_PASSWORD',
+          'SUPABASE_SERVICE_ROLE_KEY',
+        ])
+          if ((fromFile[key] ?? '').isNotEmpty) key,
+    ];
+    // Valid YAML: readPubspecOptions has refused anything else.
+    final doc = secrets.isEmpty ? null : loadYaml(pubspec);
+    final flutter = doc is Map<Object?, Object?> ? doc['flutter'] : null;
+    final assets = flutter is Map<Object?, Object?> ? flutter['assets'] : null;
+    // `- .env`, `- path: .env` (flavors, platforms and transformers aside),
+    // or the app's root folder, which ships all its files, hidden ones too.
+    bool shipsDotEnv(Object? entry) {
+      final path = entry is Map<Object?, Object?> ? entry['path'] : entry;
+      final uri = path is String ? Uri.tryParse(path) : null;
+      return uri != null &&
+          const {'/', '/.env'}.contains(Uri.parse('/').resolveUri(uri).path);
+    }
+
+    if (assets is List<Object?> && assets.any(shipsDotEnv)) {
+      final names = secrets.join(' and ');
+      throw PublishException(
+        '.env holds $names, and pubspec.yaml lists .env under '
+        '`flutter: assets:`,\nso every build carries .env inside the APK, '
+        'which anyone can download from the\npublic bucket. Move $names from '
+        '.env to the environment (or to your CI\nsecrets). If an APK with it '
+        'is already out, change the password or secret key too.',
+      );
+    }
     return (
       pubspec: pubspec,
       config: config,
@@ -1054,6 +1089,32 @@ Next:
           ? '(no KEY=value line)'
           : '(no .env file)',
     );
+  }
+
+  String _url(Map<String, String> settings, String dotEnvKeys) {
+    final url = (settings['SUPABASE_URL'] ?? '').replaceAll(RegExp(r'/+$'), '');
+    if (url.isEmpty) {
+      throw PublishException(
+        'SUPABASE_URL is missing (looked in the environment and .env).\n'
+        'In .env: $dotEnvKeys',
+      );
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !(uri.isScheme('https') || uri.isScheme('http')) ||
+        uri.host.isEmpty) {
+      throw PublishException('SUPABASE_URL "$url" is not an http(s) URL.');
+    }
+    // A warning, not a refusal: self-hosted test setups run on plain http.
+    if (uri.isScheme('http') &&
+        !const {'localhost', '127.0.0.1', '::1'}.contains(uri.host)) {
+      err.writeln(
+        'warning: SUPABASE_URL is http, not https: the password or secret key '
+        'travels\nunencrypted, and anyone on the way can swap the APK a device '
+        'installs first.',
+      );
+    }
+    return url;
   }
 
   String _applicationId() {
@@ -1112,23 +1173,6 @@ Future<String> _resolvePackageRoot() async {
     );
   }
   return File.fromUri(lib).parent.parent.path;
-}
-
-String _url(Map<String, String> settings, String dotEnvKeys) {
-  final url = (settings['SUPABASE_URL'] ?? '').replaceAll(RegExp(r'/+$'), '');
-  if (url.isEmpty) {
-    throw PublishException(
-      'SUPABASE_URL is missing (looked in the environment and .env).\n'
-      'In .env: $dotEnvKeys',
-    );
-  }
-  final uri = Uri.tryParse(url);
-  if (uri == null ||
-      !(uri.isScheme('https') || uri.isScheme('http')) ||
-      uri.host.isEmpty) {
-    throw PublishException('SUPABASE_URL "$url" is not an http(s) URL.');
-  }
-  return url;
 }
 
 // Both end up in URLs and the bucket also in SQL: plain names only.
