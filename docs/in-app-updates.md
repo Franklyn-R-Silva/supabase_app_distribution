@@ -613,6 +613,73 @@ Future<void> main() async {
   The cache keeps one APK at a time, and `checkForUpdate` deletes it once the
   app is up to date.
 
+## Fleet view
+
+After a publish, `dart run supabase_app_distribution status` shows which
+build the devices run, which ones stopped checking in and which updates
+failed (see
+[Fleet view](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md#fleet-view)
+in the publishing docs). It needs the app to report it, which is off by
+default:
+
+```dart
+final updates = SupabaseAppDistribution(
+  Supabase.instance.client,
+  reportCheckIns: true,
+);
+```
+
+The app then calls `app_distribution_check_in`, a function of the SQL setup,
+on your Supabase project:
+
+- after each `checkForUpdate()`, so with `UpdateGate` at start, on return to
+  the foreground and every `checkEvery`;
+- after an update that `UpdateGate` runs fails to download or install. An app
+  that calls `download()` and `install()` itself reports its checks, not its
+  failures.
+
+It calls at most once an hour, unless what it reports changed: a new build, or
+a new failure. Nothing waits for the call, and its errors are ignored (only a
+`debugPrint`), so a slow or failing project never delays or breaks an update.
+Run `dart run supabase_app_distribution init` again and apply the migration
+it writes: without the function, the calls fail, quietly.
+
+### What is stored
+
+One row per install in `app_distribution_devices`, replaced by each check-in:
+
+| Column | What |
+|---|---|
+| `install_id` | 128 random bits the app creates once and keeps in its private files, left out of backups. A staged rollout uses the same id. Clearing the app's data makes a new one. |
+| `folder` | The app's folder in the bucket: its application id unless set. |
+| `build`, `semver` | The installed `versionCode` and `versionName`. |
+| `android_sdk` | The Android API level, such as 34 for Android 14. |
+| `last_failure`, `last_failure_build` | The `UpdateFailure` of the last failed update, and the build it was to. Cleared once the device runs that build or a later one. |
+| `checked_at` | When the row was last written, by the database's clock. |
+
+Nothing else: no user or account, no device model, IMEI, serial number or
+other hardware id, and no IP address in the table (like any request to your
+project, the call shows in Supabase's API logs). If your app has a privacy
+notice, mention that it reports these to your own server.
+
+Only publishers can read the table, and apps cannot read or write it except
+through the function, which writes the row of the install id it is given.
+Anyone holding the publishable key, which every APK ships with, can call it
+too, so the numbers are a diagnostic, not an audit: someone could add made-up
+installs. The function refuses anything malformed (an id that is not 32 hex
+digits, a failure that is not an `UpdateFailure` name, a build below 1, text
+with control characters), and past 100,000 rows it takes no new install, only
+the ones it has. Ids are random, so no one can overwrite another install's
+row without reading it first, which only publishers can. To clear old or
+made-up rows, in the SQL editor:
+
+```sql
+delete from public.app_distribution_devices where checked_at < now() - interval '30 days';
+```
+
+Each row is small: 100,000 of them take about 20 MB of the Free plan's 500 MB
+database.
+
 ## Android
 
 The plugin's manifest is merged into the app's:

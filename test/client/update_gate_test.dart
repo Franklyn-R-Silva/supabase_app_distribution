@@ -23,6 +23,19 @@ class _NoIsDownloaded extends FakeDistribution {
       );
 }
 
+// Counts how often the gate asks whether to report a failed update.
+class _Reporting extends FakeDistribution {
+  _Reporting(super.release);
+
+  int asked = 0;
+
+  @override
+  bool get reportCheckIns {
+    asked++;
+    return false;
+  }
+}
+
 Future<void> _pump(
   WidgetTester tester,
   FakeDistribution fake, {
@@ -227,6 +240,21 @@ void main() {
     );
     await tester.pump();
     expect(find.text('Incomplete file.'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+  });
+
+  testWidgets('a failed update is reported for the fleet view', (tester) async {
+    final fake = _Reporting(fakeRelease());
+    await _pump(tester, fake);
+    await tester.tap(find.text('Update'));
+    await tester.pump();
+    expect(fake.asked, 0);
+
+    fake.downloading.completeError(
+      const UpdateException(UpdateFailure.corrupted, 'Incomplete file.'),
+    );
+    await tester.pump();
+    expect(fake.asked, 1);
     expect(find.text('Try again'), findsOneWidget);
   });
 

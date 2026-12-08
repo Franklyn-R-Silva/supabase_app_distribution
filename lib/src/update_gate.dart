@@ -479,6 +479,7 @@ class _UpdateGateState extends State<UpdateGate> {
       // the process instead). Offer the button again in case it is cancelled.
       if (mounted) setState(() => _step = UpdateStep.idle);
     } on Object catch (e) {
+      reportFailure(widget.distribution, release, e);
       if (mounted) {
         setState(() {
           _step = UpdateStep.failed;

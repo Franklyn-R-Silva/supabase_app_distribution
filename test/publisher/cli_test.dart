@@ -51,6 +51,13 @@ class FakeSupabase {
   /// the status they get.
   final broadcasts = <Map<String, Object?>>[];
   int broadcastStatus = 202;
+
+  /// The rows of app_distribution_devices; `null` before the SQL that adds
+  /// the table is applied.
+  List<Map<String, Object?>>? checkIns;
+
+  /// The project's "Max rows": PostgREST cuts every answer to it.
+  int maxRows = 2;
   final _uploads =
       <({String key, String type, int length, BytesBuilder data})>[];
 
@@ -114,6 +121,32 @@ class FakeSupabase {
           'body': jsonDecode(utf8.decode(body)),
         });
         return reply(broadcastStatus);
+      case 'GET' when path == '/rest/v1/app_distribution_devices' && authorized:
+        if (checkIns == null) {
+          return reply(
+            404,
+            '{"code":"PGRST205","message":"Could not find '
+            'the table public.app_distribution_devices"}',
+          );
+        }
+        final query = r.uri.queryParameters;
+        expect(query['order'], 'install_id');
+        final since = DateTime.parse(query['checked_at']!.substring(4));
+        final rows = [
+          for (final row in checkIns!)
+            if (query['folder'] == 'eq.${row['folder']}' &&
+                !DateTime.parse(row['checked_at']! as String).isBefore(since))
+              {
+                for (final column in query['select']!.split(','))
+                  column: row[column],
+              },
+        ];
+        return reply(
+          200,
+          jsonEncode(
+            rows.skip(int.parse(query['offset']!)).take(maxRows).toList(),
+          ),
+        );
       case 'GET' when path.startsWith(public):
         final key = path.substring(public.length);
         if (hidden.contains('public/$key')) return reply(400, notFound);
@@ -2170,6 +2203,112 @@ supabase_app_distribution:
         'The link is to this build',
       ),
     );
+  });
+
+  group('status', () {
+    // As PostgREST writes a timestamptz.
+    String ago(Duration age) => DateTime.now()
+        .toUtc()
+        .subtract(age)
+        .toIso8601String()
+        .replaceFirst('Z', '+00:00');
+    Map<String, Object?> row(
+      int build,
+      String semver,
+      Duration age, {
+      String? failure,
+      String folder = folder,
+    }) => {
+      'folder': folder,
+      'build': build,
+      'semver': semver,
+      'last_failure': failure,
+      'last_failure_build': failure == null ? null : 3,
+      'checked_at': ago(age),
+    };
+
+    setUp(() => pubspec());
+
+    test('shows the devices per build, those not seen for a week, the failed '
+        'updates and the staged rollout', () async {
+      publish(
+        const ReleaseManifest(semver: '1.0.0', build: 2, url: 'u', sha256: 's'),
+      );
+      fake.objects['downloads_app/$folder/candidate.json'] = utf8.encode(
+        const ReleaseManifest(
+          semver: '1.1.0',
+          build: 3,
+          url: 'u',
+          sha256: 's',
+          rolloutPercent: 25,
+        ).encode(),
+      );
+      fake.checkIns = [
+        row(3, '1.1.0', const Duration(hours: 1)),
+        row(2, '1.0.0', const Duration(days: 2), failure: 'signatureMismatch'),
+        row(2, '1.0.0', const Duration(days: 3), failure: 'signatureMismatch'),
+        row(2, '1.0.0', const Duration(days: 1), failure: 'network'),
+        row(1, '0.9.0', const Duration(days: 10)),
+        // Past the 30 days, and another app's.
+        row(2, '1.0.0', const Duration(days: 40)),
+        row(9, '9.0.0', const Duration(hours: 1), folder: 'com.example.other'),
+      ];
+      expect(await run(['status']), 0, reason: '$err');
+      expect(
+        out.toString(),
+        contains(
+          'Released: 1.0.0+2\n'
+          'Staged rollout: 1.1.0+3 at 25% of devices.\n'
+          'Devices of $folder seen within 7 days: 4\n'
+          '   build  version       devices    share\n'
+          '       3  1.1.0               1    25.0%\n'
+          '       2  1.0.0               3    75.0%\n'
+          'Not seen for 7 days or more: 1\n'
+          '       1  0.9.0               1\n'
+          'Failed updates, by kind (the last one of each device):\n'
+          '  signatureMismatch  to build 3: 2\n'
+          '  network            to build 3: 1\n',
+        ),
+      );
+      // Pages of 2, the Max rows here, until an empty one.
+      expect(
+        fake.log.where((l) => l == 'GET /rest/v1/app_distribution_devices'),
+        hasLength(4),
+      );
+    });
+
+    test('says when no app checks in, and when the SQL has no fleet view '
+        'yet', () async {
+      fake.checkIns = [row(2, '1.0.0', const Duration(days: 40))];
+      expect(await run(['status']), 0, reason: '$err');
+      expect(
+        out.toString(),
+        contains(
+          'Released: nothing yet\n'
+          'No check-in from $folder in the last 30 days: apps check in only '
+          'with\nSupabaseAppDistribution(client, reportCheckIns: true).\n',
+        ),
+      );
+
+      fake.checkIns = null;
+      expect(await run(['status']), 1);
+      expect(err.toString(), contains('This project has no fleet view yet'));
+    });
+
+    test('needs a publisher, and takes no other option', () async {
+      fake.checkIns = [row(2, '1.0.0', const Duration(hours: 1))];
+      expect(await run(['status'], env: {'SUPABASE_URL': fake.url}), 1);
+      expect(err.toString(), contains('No credentials to publish with.'));
+      fake.publisher = false;
+      expect(await run(['status']), 1);
+      expect(err.toString(), contains('me@example.com is not a publisher.'));
+      expect(
+        fake.log.where((l) => l.contains('app_distribution_devices')),
+        isEmpty,
+      );
+      expect(await run(['status', '--keep', '3']), 64);
+      expect(err.toString(), contains('status does not take --keep.'));
+    });
   });
 
   group('init', () {

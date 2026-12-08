@@ -66,6 +66,7 @@ class SupabaseAppDistribution {
     this.client, {
     this.bucket = StorageLayout.defaultBucket,
     this.folder,
+    this.reportCheckIns = false,
   });
 
   /// The Supabase project the releases are published to.
@@ -76,6 +77,20 @@ class SupabaseAppDistribution {
 
   /// The folder of this app in [bucket]; `null` means the application id.
   final String? folder;
+
+  /// Whether this install tells [client]'s project which build it runs and
+  /// why its last update failed, for `dart run supabase_app_distribution
+  /// status`. Off by default.
+  ///
+  /// It calls `app_distribution_check_in` from the SQL setup after each
+  /// [checkForUpdate], and after a download or install that `UpdateGate`
+  /// runs fails, at most once an hour unless what it reports changed. It
+  /// sends a random install id, the folder, the build and version, the
+  /// Android SDK level, and the kind of the last failed update with the build
+  /// it was to: no user, device model or hardware id. Nothing is awaited and
+  /// every error is ignored, so it never slows or breaks an update. See
+  /// "Fleet view" in docs/in-app-updates.md.
+  final bool reportCheckIns;
 
   static const _channel = MethodChannel('supabase_app_distribution');
 
@@ -119,6 +134,7 @@ class SupabaseAppDistribution {
   Future<ReleaseManifest?> checkForUpdate() async {
     if (!_isAndroid) return null;
     final info = await _info;
+    if (reportCheckIns) _checkIn();
     final installed = info['build']! as int;
     // Not in the cache: cleaners wipe it, and a required update must hold
     // through days offline.
@@ -838,6 +854,72 @@ class SupabaseAppDistribution {
     );
     return notices.stream;
   }
+
+  // The check-ins of [reportCheckIns], one after the other: two at once would
+  // read and write their file over each other.
+  Future<void> _checkIns = Future.value();
+
+  // [failure]: its kind and the build of the release it hit.
+  void _checkIn([(UpdateFailure, int)? failure]) =>
+      _checkIns = _checkIns.then((_) => _sendCheckIn(failure));
+
+  // Never throws: the fleet view must not cost an update.
+  Future<void> _sendCheckIn((UpdateFailure, int)? failure) async {
+    try {
+      final info = await _info;
+      final build = info['build']! as int;
+      // What was sent last and when, and the last failure until an update
+      // gets past it. Out of backups, like the install id.
+      final file = File(
+        '${info['noBackupDir']}/supabase_app_distribution_check_in.json',
+      );
+      var state = <String, Object?>{};
+      try {
+        state = jsonDecode(await file.readAsString()) as Map<String, Object?>;
+      } on Object {
+        // None yet, or cut short by a kill: start over.
+      }
+      if (failure != null) {
+        state = {
+          ...state,
+          'failure': failure.$1.name,
+          'failureBuild': failure.$2,
+        };
+      }
+      // The device installed that build, or a later one, since.
+      if ((state['failureBuild'] as int? ?? 0) <= build) {
+        state
+          ..remove('failure')
+          ..remove('failureBuild');
+      }
+      final version = info['versionName'] as String? ?? '';
+      final params = {
+        'p_install_id': await _installId(info),
+        'p_folder': folder ?? info['packageName'],
+        'p_build': build,
+        // The SQL refuses any other, which would drop the whole check-in.
+        'p_semver': RegExp(r'^[0-9A-Za-z.+_-]{1,64}$').hasMatch(version)
+            ? version
+            : null,
+        'p_android_sdk': info['sdk'],
+        'p_failure': state['failure'],
+        'p_failure_build': state['failureBuild'],
+      };
+      final sent = jsonEncode(params);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      // abs(): the clock may have been set back.
+      final since = (now - (state['at'] as int? ?? 0)).abs();
+      if (sent == state['sent'] && since < Duration.millisecondsPerHour) return;
+      // Before the call, so one that fails keeps the failure for the next.
+      if (failure != null) await file.writeAsString(jsonEncode(state));
+      await client
+          .rpc<void>('app_distribution_check_in', params: params)
+          .timeout(_timeout);
+      await file.writeAsString(jsonEncode({...state, 'at': now, 'sent': sent}));
+    } on Object catch (e) {
+      debugPrint('supabase_app_distribution: check-in failed: $e');
+    }
+  }
 }
 
 /// How often a download touches its lock; one left untouched three times as
@@ -851,3 +933,22 @@ Duration lockHeartbeat = const Duration(seconds: 15);
 Future<File> reopenAnswer(SupabaseAppDistribution d) async => File(
   '${(await d._info)['noBackupDir']}/supabase_app_distribution_reopen_asked',
 );
+
+/// Reports that `UpdateGate` could not install [release] because of [error],
+/// when [d] reports check-ins; package-internal, hidden from the export.
+///
+/// shortcut: only the gate reports failures, as `install()` does not know
+/// the build; give apps with their own UI a public call when one asks.
+void reportFailure(
+  SupabaseAppDistribution d,
+  ReleaseManifest release,
+  Object error,
+) {
+  try {
+    if (error is UpdateException && d.reportCheckIns) {
+      d._checkIn((error.failure, release.build));
+    }
+  } on Object {
+    // A fake in the app's own tests, with nothing to report with.
+  }
+}

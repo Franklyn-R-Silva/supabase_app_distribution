@@ -459,4 +459,201 @@ begin
 end
 $$;
 
+-- =============================================================================
+-- Fleet view
+-- =============================================================================
+
+\echo '== fleet view: the table, its policy, the view and the check-in function'
+do $$
+declare
+  v_fn text := 'public.app_distribution_check_in(text, text, int, text, int, text, int)';
+begin
+  assert (select relrowsecurity from pg_class where oid = 'public.app_distribution_devices'::regclass),
+         'RLS on devices';
+  assert (select string_agg(policyname || ':' || cmd || ':' || array_to_string(roles, ',') || ':' || permissive, ' ')
+            from pg_policies where tablename = 'app_distribution_devices')
+         = 'app_distribution: publishers read devices:SELECT:authenticated:PERMISSIVE',
+         'one policy on devices: publishers read';
+  assert (select prosecdef and 'search_path=""' = any (proconfig) from pg_proc where oid = v_fn::regprocedure),
+         'app_distribution_check_in is security definer with an empty search_path';
+  assert has_function_privilege('anon', v_fn, 'execute') and has_function_privilege('authenticated', v_fn, 'execute'),
+         'apps call it, signed in or not';
+  assert not has_table_privilege('anon', 'public.app_distribution_devices',
+                                 'select, insert, update, delete, truncate, references, trigger')
+         and not has_table_privilege('anon', 'public.app_distribution_fleet',
+                                     'select, insert, update, delete, truncate, references, trigger'),
+         'anon has no privilege on the table or the view';
+  assert has_table_privilege('authenticated', 'public.app_distribution_devices', 'select')
+         and not has_table_privilege('authenticated', 'public.app_distribution_devices',
+                                     'insert, update, delete, truncate, references, trigger'),
+         'authenticated may only select, and the policy decides which rows';
+  assert (select 'security_invoker=true' = any (reloptions) from pg_class
+           where oid = 'public.app_distribution_fleet'::regclass),
+         'the view applies the RLS of whoever reads it';
+end
+$$;
+
+\echo '== fleet view: apps check in, signed in or not, but cannot read or write the table'
+do $$
+begin
+  perform test.act_as('anon');
+  perform public.app_distribution_check_in(md5('device-1'), 'com.example.app', 42, '1.4.0', 34);
+  perform public.app_distribution_check_in(md5('device-1'), 'com.example.app', 42, '1.4.0', 34, 'signatureMismatch', 43);
+  perform public.app_distribution_check_in(md5('device-2'), 'com.example.app', 41);
+  perform test.expect_error('select * from public.app_distribution_devices', '42501');
+  perform test.expect_error('select * from public.app_distribution_fleet', '42501');
+  perform test.expect_error(
+    format($q$insert into public.app_distribution_devices (install_id, folder, build) values (%L, 'x', 1)$q$,
+           md5('device-3')::uuid),
+    '42501');
+  perform test.expect_error('update public.app_distribution_devices set build = 1', '42501');
+  perform test.expect_error('delete from public.app_distribution_devices', '42501');
+  -- An app whose user is signed in sends the user's token.
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  perform public.app_distribution_check_in(md5('device-3'), 'com.example.other', 7, '2.0.0-beta.1+7', 26);
+  perform test.act_as('postgres');
+  assert (select string_agg(concat_ws(' ', install_id, folder, build, semver, android_sdk, last_failure,
+                                      last_failure_build), ', ' order by build)
+            from public.app_distribution_devices)
+         = format('%s com.example.other 7 2.0.0-beta.1+7 26, %s com.example.app 41, '
+                  '%s com.example.app 42 1.4.0 34 signatureMismatch 43',
+                  md5('device-3')::uuid, md5('device-2')::uuid, md5('device-1')::uuid),
+         'one row per install id, as last reported';
+end
+$$;
+
+\echo '== fleet view: a check-in changes only its own row, and one without a failure clears it'
+do $$
+declare
+  v_before text;
+begin
+  update public.app_distribution_devices set checked_at = now() - interval '40 days'
+   where install_id = md5('device-2')::uuid;
+  select concat_ws(' ', d.*) into v_before from public.app_distribution_devices d
+   where install_id = md5('device-2')::uuid;
+  perform test.act_as('anon');
+  perform public.app_distribution_check_in(md5('device-1'), 'com.example.app', 43, '1.5.0', 34);
+  perform test.act_as('postgres');
+  assert (select concat_ws(' ', build, semver, last_failure, last_failure_build, checked_at > now() - interval '1 minute')
+            from public.app_distribution_devices where install_id = md5('device-1')::uuid)
+         = '43 1.5.0 t',
+         'device-1 is on 43, its failure gone, checked in now';
+  assert (select concat_ws(' ', d.*) from public.app_distribution_devices d where install_id = md5('device-2')::uuid)
+         = v_before,
+         'device-2 is untouched';
+end
+$$;
+
+\echo '== fleet view: bad input is refused'
+do $$
+declare
+  v_id text := '0123456789abcdef0123456789abcdef';
+  v_args text;
+begin
+  perform test.act_as('anon');
+  foreach v_args in array array[
+    -- The install id: 32 lowercase hex digits.
+    $q$null, 'com.example.app', 1$q$,
+    $q$'0123456789abcdef0123456789abcde', 'com.example.app', 1$q$,
+    $q$'0123456789abcdef0123456789abcdef0', 'com.example.app', 1$q$,
+    $q$'0123456789ABCDEF0123456789ABCDEF', 'com.example.app', 1$q$,
+    $q$'01234567-89ab-cdef-0123-456789abcdef', 'com.example.app', 1$q$,
+    -- The folder, as the publisher accepts it.
+    format($q$%L, null, 1$q$, v_id),
+    format($q$%L, '', 1$q$, v_id),
+    format($q$%L, '../app', 1$q$, v_id),
+    format($q$%L, 'com.example.app/', 1$q$, v_id),
+    format($q$%L, 'my app', 1$q$, v_id),
+    format($q$%L, E'app\x1b[2J', 1$q$, v_id),
+    format($q$%L, repeat('a', 201), 1$q$, v_id),
+    -- The build.
+    format($q$%L, 'com.example.app', null$q$, v_id),
+    format($q$%L, 'com.example.app', 0$q$, v_id),
+    format($q$%L, 'com.example.app', -1$q$, v_id),
+    -- The version and the SDK level.
+    format($q$%L, 'com.example.app', 1, ''$q$, v_id),
+    format($q$%L, 'com.example.app', 1, '1.0 beta'$q$, v_id),
+    format($q$%L, 'com.example.app', 1, E'1.0\x1b[31m'$q$, v_id),
+    format($q$%L, 'com.example.app', 1, repeat('1', 65)$q$, v_id),
+    format($q$%L, 'com.example.app', 1, null, 0$q$, v_id),
+    format($q$%L, 'com.example.app', 1, null, 1001$q$, v_id),
+    -- The failure: an UpdateFailure name, with the build it hit.
+    format($q$%L, 'com.example.app', 1, null, null, 'oops', 2$q$, v_id),
+    format($q$%L, 'com.example.app', 1, null, null, 'Network', 2$q$, v_id),
+    format($q$%L, 'com.example.app', 1, null, null, 'network', null$q$, v_id),
+    format($q$%L, 'com.example.app', 1, null, null, null, 2$q$, v_id),
+    format($q$%L, 'com.example.app', 1, null, null, 'network', 0$q$, v_id)
+  ] loop
+    perform test.expect_error(format('select public.app_distribution_check_in(%s)', v_args), '22023');
+  end loop;
+  -- Every name of UpdateFailure is accepted.
+  perform public.app_distribution_check_in(v_id, 'com.example.app', 1, null, null, f, 2)
+     from unnest(array['network', 'invalidManifest', 'apkUnavailable', 'corrupted', 'signatureMismatch',
+                       'installFailed']) f;
+  perform test.act_as('postgres');
+  assert (select last_failure from public.app_distribution_devices where install_id = v_id::uuid) = 'installFailed',
+         'the last name is kept';
+  delete from public.app_distribution_devices where install_id = v_id::uuid;
+end
+$$;
+
+\echo '== fleet view: publishers read the check-ins and the counts per build; other users see nothing'
+do $$
+declare
+  v_as record;
+begin
+  for v_as in select * from (values ('authenticated', md5('bob')::uuid),
+                                    ('authenticated', md5('anonymous')::uuid)) v(role, user_id) loop
+    perform test.act_as(v_as.role, v_as.user_id);
+    assert (select count(*) from public.app_distribution_devices) = 0, format('%s sees no check-in', v_as.user_id);
+    assert (select count(*) from public.app_distribution_fleet) = 0, format('%s sees no count', v_as.user_id);
+    perform test.expect_error('update public.app_distribution_devices set build = 1', '42501');
+    perform test.expect_error('delete from public.app_distribution_devices', '42501');
+    perform test.act_as('postgres');
+  end loop;
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  assert public.app_distribution_is_publisher(), 'alice is a publisher';
+  assert (select count(*) from public.app_distribution_devices) = 3, 'alice reads every check-in';
+  -- device-2 checked in 40 days ago: out of the view.
+  assert (select string_agg(concat_ws(' ', folder, build, semver, devices), ', ' order by folder, build)
+            from public.app_distribution_fleet)
+         = 'com.example.app 43 1.5.0 1, com.example.other 7 2.0.0-beta.1+7 1',
+         'the view counts the devices per build over the last 30 days';
+  perform test.act_as('postgres');
+end
+$$;
+
+\echo '== fleet view: past 100000 installs, a new id is refused and a known one still checks in'
+begin;
+insert into public.app_distribution_devices (install_id, folder, build)
+select md5('filler-' || i)::uuid, 'com.example.app', 1
+  from generate_series(1, 100000 - (select count(*) from public.app_distribution_devices)) i;
+do $$
+begin
+  perform test.act_as('anon');
+  perform test.expect_error(
+    format($q$select public.app_distribution_check_in(%L, 'com.example.app', 1)$q$, md5('newcomer')), '54000');
+  perform public.app_distribution_check_in(md5('device-1'), 'com.example.app', 44);
+  perform test.act_as('postgres');
+  assert (select build from public.app_distribution_devices where install_id = md5('device-1')::uuid) = 44,
+         'device-1 still checks in';
+end
+$$;
+rollback;
+
+\echo '== fleet view: running the script again keeps the check-ins'
+\i :script
+do $$
+begin
+  assert (select count(*) from public.app_distribution_devices) = 3, 'the check-ins are kept';
+  assert (select count(*) from pg_policies where tablename = 'app_distribution_devices') = 1, 'no duplicate policy';
+  perform test.act_as('anon');
+  perform public.app_distribution_check_in(md5('device-2'), 'com.example.app', 43);
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  assert (select devices from public.app_distribution_fleet where folder = 'com.example.app' and build = 43) = 2,
+         'device-2 is counted again';
+  perform test.act_as('postgres');
+end
+$$;
+
 \echo 'All SQL tests passed.'
