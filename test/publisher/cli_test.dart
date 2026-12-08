@@ -32,6 +32,10 @@ class FakeSupabase {
   final stale = <String, List<int>>{};
   bool publisher = true;
 
+  /// Runs once, right after the first signed-in read of its key: another
+  /// publish moving a pointer while a command runs.
+  final afterFirstRead = <String, void Function()>{};
+
   /// A path that answers 200 with an HTML page, as a proxy may.
   String? proxied;
   final _uploads =
@@ -105,7 +109,9 @@ class FakeSupabase {
         res.add(data);
         return res.close();
       case 'GET' when path.startsWith('${object}authenticated/') && authorized:
-        final data = objects[path.substring('${object}authenticated/'.length)];
+        final key = path.substring('${object}authenticated/'.length);
+        final data = objects[key];
+        afterFirstRead.remove(key)?.call();
         return data == null
             ? reply(400, notFound)
             : reply(200, utf8.decode(data));
@@ -1504,6 +1510,41 @@ supabase_app_distribution:
       expect(fake.objects[latestKey], before);
       expect(fake.objects.containsKey('$base/1.1.0/3/release.json'), isTrue);
       expect(await run(['rollout', '50']), 1);
+
+      // Broken by a hand edit: deleted all the same.
+      fake.objects[candidateKey] = utf8.encode('{"build": ');
+      expect(await run(['halt']), 0, reason: '$err');
+      expect(fake.objects.containsKey(candidateKey), isFalse);
+    });
+
+    test('rollout and promote write nothing when a pointer moved while they '
+        'ran', () async {
+      expect(await run(['--rollout', '10', '--notes', 'x']), 0, reason: '$err');
+      ReleaseManifest at(int percent) {
+        final json = fake.manifest(candidateKey).toJson();
+        return ReleaseManifest.fromJson({...json, 'rolloutPercent': percent});
+      }
+
+      // Another `rollout 60` lands between the read and the write.
+      fake.afterFirstRead[candidateKey] = () {
+        fake.objects[candidateKey] = utf8.encode(at(60).encode());
+      };
+      expect(await run(['rollout', '50']), 1);
+      expect(err.toString(), contains('changed while this ran'));
+      expect(fake.manifest(candidateKey).rolloutPercent, 60);
+
+      // CI publishes a forced 4 while a laptop promotes 3.
+      final forced = ReleaseManifest.fromJson({
+        ...fake.manifest('$base/1.1.0/3/release.json').toJson(),
+        'build': 4,
+        'minSupportedBuild': 4,
+      });
+      fake.afterFirstRead[latestKey] = () {
+        fake.objects[latestKey] = utf8.encode(forced.encode());
+      };
+      expect(await run(['promote']), 1);
+      expect(fake.manifest(latestKey).toJson(), forced.toJson());
+      expect(fake.objects.containsKey(candidateKey), isTrue);
     });
 
     test('a new publish replaces a live rollout, or ends it, and says '

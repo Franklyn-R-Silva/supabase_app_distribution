@@ -1074,30 +1074,51 @@ class Publisher {
     try {
       await _signIn(storage, auth, app.settings);
       final path = StorageLayout.candidate(folder);
-      final candidate = await _manifest(storage, path);
-      if (candidate == null) {
-        throw PublishException(
-          'No staged rollout: ${storage.publicUrl(path)} does not exist.\n'
-          'Start one with `dart run supabase_app_distribution --rollout '
-          '<percent>`.',
-        );
-      }
-      final current = candidate.rolloutPercent ?? 0;
-      out.writeln('Staged rollout: ${candidate.version} at $current%.');
+      final missing = PublishException(
+        'No staged rollout: ${storage.publicUrl(path)} does not exist.\n'
+        'Start one with `dart run supabase_app_distribution --rollout '
+        '<percent>`.',
+      );
       if (percent == null) {
+        // Not decoded: a candidate.json broken by hand must go too.
+        if (await storage.readPublic(path, signedIn: true) == null) {
+          throw missing;
+        }
         if (dryRun) {
           out.writeln('--dry-run: would delete candidate.json.');
           return;
         }
         await storage.delete([path]);
         out.writeln(
-          'Halted. Devices that have not installed ${candidate.version} no '
-          'longer get it;\nthose that did keep it, as Android refuses a lower '
-          'build. To undo it there,\npublish a fix: its build goes above.',
+          'Halted. Within a minute (the CDN keeps a pointer up to 60 s), '
+          'devices that have\nnot installed it no longer get it; those that '
+          'did keep it, as Android refuses a\nlower build. To undo it there, '
+          'publish a fix: its build goes above.',
         );
         return;
       }
+      final candidate = await _manifest(storage, path);
+      if (candidate == null) throw missing;
+      final current = candidate.rolloutPercent ?? 0;
+      out.writeln('Staged rollout: ${candidate.version} at $current%.');
       final latest = await _manifest(storage, StorageLayout.latest(folder));
+      // Read again right before writing: a publish or another rollout may
+      // have moved a pointer since, and writing what was read would undo it.
+      // shortcut: a short window stays, as Storage has no conditional write.
+      Future<void> unchanged() async {
+        final now = [
+          await _manifest(storage, path),
+          await _manifest(storage, StorageLayout.latest(folder)),
+        ];
+        if (now[0]?.encode() != candidate.encode() ||
+            now[1]?.encode() != latest?.encode()) {
+          throw const PublishException(
+            'candidate.json or latest.json changed while this ran (another '
+            'publish or rollout?),\nso nothing was written. Run again.',
+          );
+        }
+      }
+
       if (latest != null && candidate.build <= latest.build) {
         throw PublishException(
           '${candidate.version} is not above latest.json '
@@ -1120,6 +1141,7 @@ class Publisher {
           out.writeln('--dry-run: would raise it to $percent%.');
           return;
         }
+        await unchanged();
         await storage.uploadText(
           path,
           _atPercent(candidate, percent).encode(),
@@ -1145,6 +1167,7 @@ class Publisher {
         );
         return;
       }
+      await unchanged();
       // latest.json first: should the delete fail, apps skip a candidate
       // that is not above it.
       await storage.uploadText(
@@ -1153,7 +1176,14 @@ class Publisher {
         'application/json',
         overwrite: true,
       );
-      await storage.delete([path]);
+      try {
+        await storage.delete([path]);
+      } on PublishException catch (e) {
+        out.writeln(
+          'warning: candidate.json was not deleted: ${e.message}\nApps '
+          'skip it, as it is not above latest.json; `halt` deletes it.',
+        );
+      }
       out.writeln('Promoted ${candidate.version}: every device gets it now.');
     } finally {
       storage.close();

@@ -441,15 +441,22 @@ dart run supabase_app_distribution halt           # stop it
 - `promote`, or `rollout 100`, points `latest.json` at the candidate and
   deletes `candidate.json`. Every device then gets the same APK, with the same
   SHA-256, that the first ones ran.
-- `halt` deletes `candidate.json`. Devices that have not installed the release
-  no longer get it. Those that did keep it, since Android refuses a lower
-  build; publish the fix to reach them (see [Rolling back](#rolling-back)).
+- `halt` deletes `candidate.json`, even one broken by a hand edit. Devices
+  that have not installed the release no longer get it. Those that did keep
+  it, since Android refuses a lower build; publish the fix to reach them (see
+  [Rolling back](#rolling-back)).
+- Like a publish, each change reaches devices within about a minute: the CDN
+  may keep serving a pointer for up to 60 s (`max-age=60`), so a device can
+  still start the download of a halted release in that minute.
 - All of them take `--dry-run`. `rollout`, `promote` and `halt` need the
   publisher's credentials even then: they read the manifests from the bucket,
-  not through the CDN.
+  not through the CDN. `rollout` and `promote` read both pointers again right
+  before writing, and stop with "changed while this ran" when a publish or
+  another rollout moved one meanwhile: run them again.
 
-Each install of the app keeps a random id, created on its first check, in the
-app's private files that Android leaves out of backups. A device is in the
+Each install of the app keeps a random id, created on the first check that
+finds a candidate above `latest.json`, in the app's private files that
+Android leaves out of backups. A device is in the
 rollout when the SHA-256 of `<id>:<build>`, read as a number, modulo 100, is
 below the percentage. So a device keeps its answer for a release, raising the
 percentage only adds devices, and each release starts with another group.
@@ -482,9 +489,14 @@ undo a bad release on the devices that installed it, publish the fix (or the
 old code) as a new, higher build.
 
 That publish goes above the bad build, whatever `pubspec.yaml` says: with the
-bad 13 halted and still in the bucket, it publishes 14, so the devices that
-installed 13 get the fix too. The bad build's folder is never overwritten;
-`prune` deletes it once it is old enough.
+bad 13 halted or rolled back and still in the bucket, it publishes 14, so the
+devices that installed 13 get the fix too. The bad build's folder is never
+overwritten; `prune` deletes it once it is old enough.
+
+To stop a release already out to every device, by hand: in Supabase Studio,
+copy the previous build's whole `<semver>/<build>/release.json` over
+`latest.json` (editing only the top-level fields would leave apps reading
+`apks` on the bad build).
 
 ## When something fails
 

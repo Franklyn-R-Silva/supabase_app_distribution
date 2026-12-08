@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -440,6 +441,24 @@ void main() {
           );
           expect(release?.build, 8, reason: answer.body);
         }
+      });
+
+      test('asks for candidate.json alongside latest.json, not after '
+          'it', () async {
+        final candidateAsked = Completer<void>();
+        final release = await http.runWithClient(
+          () => SupabaseAppDistribution(supabase).checkForUpdate(),
+          () => MockClient((request) async {
+            if (request.url.path.endsWith('/candidate.json')) {
+              candidateAsked.complete();
+              return http.Response(notFound, 400);
+            }
+            // Answered only once candidate.json is asked too.
+            await candidateAsked.future.timeout(const Duration(seconds: 5));
+            return http.Response(_release().encode(), 200);
+          }),
+        );
+        expect(release?.build, 8);
       });
 
       test('a forced update offline comes from latest.json only', () async {
