@@ -260,7 +260,7 @@ $$;
 -- Writes to the bucket
 -- =============================================================================
 
-\echo '== a publisher uploads, lists, upserts latest.json and deletes in the bucket, but changes no published build'
+\echo '== a publisher uploads, lists, upserts latest.json and candidate.json and deletes in the bucket, but changes no published build'
 do $$
 begin
   perform test.act_as('authenticated', md5('alice')::uuid);
@@ -270,15 +270,20 @@ begin
   perform test.upsert(test.bucket(), 'com.example.app/latest.json');
   assert (select owner_id from storage.objects where name = 'com.example.app/latest.json') = 'replaced',
          'the second upsert replaces latest.json';
+  -- `rollout 50` raises a staged rollout in place.
+  perform test.upsert(test.bucket(), 'com.example.app/candidate.json');
+  perform test.upsert(test.bucket(), 'com.example.app/candidate.json');
+  assert (select owner_id from storage.objects where name = 'com.example.app/candidate.json') = 'replaced',
+         'the second upsert replaces candidate.json';
   -- A 0.1.0 publisher upserts every file: a new path is a plain insert.
   perform test.upsert(test.bucket(), 'com.example.app/1.0.1/app-release.apk');
   perform test.expect_error(format($q$select test.upsert(%L, 'com.example.app/1.0.0/app-release.apk')$q$, test.bucket()),
                             '42501');
-  assert (select count(*) from storage.objects) = 3, 'she lists what she wrote';
+  assert (select count(*) from storage.objects) = 4, 'she lists what she wrote';
   assert test.rows(format($q$update storage.objects set name = 'com.example.app/1.0.0/app.apk'
                               where bucket_id = %L and name like '%%.apk'$q$, test.bucket())) = 0,
          'she renames no APK';
-  assert test.rows(format('delete from storage.objects where bucket_id = %L', test.bucket())) = 3,
+  assert test.rows(format('delete from storage.objects where bucket_id = %L', test.bucket())) = 4,
          'she deletes';
   perform test.act_as('postgres');
 end
@@ -287,7 +292,9 @@ $$;
 \echo '== a publisher cannot touch another bucket'
 do $$
 begin
-  insert into storage.objects (bucket_id, name) values ('avatars', 'someone.png'), (test.bucket(), 'com.example.app/latest.json');
+  insert into storage.objects (bucket_id, name)
+  values ('avatars', 'someone.png'), (test.bucket(), 'com.example.app/latest.json'),
+         (test.bucket(), 'com.example.app/candidate.json');
   perform test.act_as('authenticated', md5('alice')::uuid);
   perform test.expect_error($q$insert into storage.objects (bucket_id, name) values ('avatars', 'x.png')$q$, '42501');
   perform test.expect_error($q$select test.upsert('avatars', 'someone.png')$q$, '42501');
@@ -316,6 +323,7 @@ begin
       format($q$insert into storage.objects (bucket_id, name) values (%L, 'com.example.app/9.9.9/app-release.apk')$q$, test.bucket()),
       '42501');
     perform test.expect_error(format($q$select test.upsert(%L, 'com.example.app/latest.json')$q$, test.bucket()), '42501');
+    perform test.expect_error(format($q$select test.upsert(%L, 'com.example.app/candidate.json')$q$, test.bucket()), '42501');
     assert (select count(*) from storage.objects) = 0, format('%s (%s) lists nothing', v_as.role, v_as.user_id);
     assert test.rows(format($q$update storage.objects set owner_id = 'evil' where bucket_id = %L$q$, test.bucket())) = 0,
            format('%s (%s) overwrites nothing', v_as.role, v_as.user_id);
@@ -323,8 +331,9 @@ begin
            format('%s (%s) deletes nothing', v_as.role, v_as.user_id);
     perform test.act_as('postgres');
   end loop;
-  assert (select owner_id is null from storage.objects where name = 'com.example.app/latest.json'),
-         'latest.json is untouched';
+  assert (select bool_and(owner_id is null) from storage.objects
+           where name in ('com.example.app/latest.json', 'com.example.app/candidate.json')),
+         'latest.json and candidate.json are untouched';
 end
 $$;
 

@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 
@@ -109,9 +111,60 @@ void main() {
     expect(mandatory.isRequiredFor(12), isFalse);
   });
 
+  group('staged rollout', () {
+    ReleaseManifest at(int percent, {int build = 12}) =>
+        ReleaseManifest.fromJson({
+          ...manifest.toJson(),
+          'build': build,
+          'rolloutPercent': percent,
+        });
+    final random = Random(59);
+    final ids = [
+      for (var i = 0; i < 10000; i++)
+        [
+          for (var b = 0; b < 16; b++)
+            random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+        ].join(),
+    ];
+
+    test('round-trips rolloutPercent, and omits it without', () {
+      expect(ReleaseManifest.decode(at(10).encode()).rolloutPercent, 10);
+      expect(manifest.toJson(), isNot(contains('rolloutPercent')));
+      expect(manifest.rolloutPercent, isNull);
+    });
+
+    test('about 10% of installs are in a 10% rollout', () {
+      final inside = ids.where(at(10).isInRollout).length;
+      expect(inside, inInclusiveRange(900, 1100));
+    });
+
+    test('the same install and build always get the same answer; raising '
+        'only adds installs', () {
+      for (final id in ids.take(1000)) {
+        expect(at(30).isInRollout(id), at(30).isInRollout(id));
+        if (at(10).isInRollout(id)) expect(at(50).isInRollout(id), isTrue);
+      }
+      expect(ids.where(at(0).isInRollout), isEmpty);
+      expect(ids.every(at(100).isInRollout), isTrue);
+      // Not a staged rollout: no install is in a group.
+      expect(ids.where(manifest.isInRollout), isEmpty);
+    });
+
+    test('each build picks another group to go first', () {
+      final first = ids.where(at(10).isInRollout).toSet();
+      final next = ids.where(at(10, build: 13).isInRollout).toSet();
+      // Independent groups of ~1000 share ~100.
+      expect(first.intersection(next).length, lessThan(200));
+    });
+  });
+
   test('StorageLayout paths', () {
     expect(StorageLayout.defaultBucket, 'downloads_app');
     expect(StorageLayout.latest('com.acme.app'), 'com.acme.app/latest.json');
+    expect(
+      StorageLayout.candidate('com.acme.app'),
+      'com.acme.app/candidate.json',
+    );
     expect(StorageLayout.release('a', '1.0.0', 7), 'a/1.0.0/7/release.json');
     expect(StorageLayout.apk('a', '1.0.0', 7), 'a/1.0.0/7/app-release.apk');
     expect(

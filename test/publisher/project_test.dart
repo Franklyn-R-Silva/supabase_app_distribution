@@ -325,6 +325,12 @@ supabase_app_distribution:
         'prune',
       );
       expect(parseArguments(['link', '--bucket', 'b']).command, 'link');
+      final rollout = parseArguments(['rollout', '50', '--dry-run']);
+      expect(rollout.command, 'rollout');
+      expect(rollout.options, {'--rollout': '50'});
+      expect(parseArguments(['promote', '--dry-run']).command, 'promote');
+      expect(parseArguments(['halt', '--bucket', 'b']).command, 'halt');
+      expect(parseArguments(['--rollout', '10']).options, {'--rollout': '10'});
     });
 
     test('refuses unknown options, stray arguments and misplaced flags', () {
@@ -339,6 +345,12 @@ supabase_app_distribution:
         ['--yes'],
         ['link', '--notes', 'x'],
         ['link', 'init'],
+        ['rollout', '50', '60'],
+        ['halt', '50'],
+        ['promote', '--yes'],
+        ['prune', '--rollout', '5', '--keep', '2'],
+        ['--rollout', '10', '--mandatory'],
+        ['--rollout', '10', '--min-build', '3'],
       ]) {
         expect(
           () => parseArguments(args),
