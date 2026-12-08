@@ -1,0 +1,20 @@
+name: supabase_app_distribution_example
+description: Shows the in-app updater of supabase_app_distribution.
+publish_to: none
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  supabase_app_distribution:
+    path: ../
+  supabase_flutter: ^2.18.0
+
+dev_dependencies:
+  flutter_lints: ">=5.0.0 <7.0.0"
+
+flutter:
+  uses-material-design: true

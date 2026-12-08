@@ -27,12 +27,12 @@ updates:
         patterns:
           - "*"
 
-  # The dependencies of the package (and of example/ once it exists). Each
-  # dependency moves in one PR for every directory instead of one per
-  # directory.
+  # The dependencies of the package and of example/. Each dependency moves in
+  # one PR for every directory instead of one per directory.
   - package-ecosystem: pub
     directories:
       - /
+      - /example
     schedule:
       interval: monthly
     cooldown:

@@ -1,0 +1,24 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The manifest and the APK are fetched over the network. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Lets the app start an installation. The user still allows "Install
+         unknown apps" once; no code can grant that. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 12+: with it, the app updating itself skips the confirmation.
+         A normal permission, granted at install. Remove it with
+         tools:node="remove" in the app's manifest to always confirm. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+
+    <application>
+        <!-- Not exported, so no other app can reach it: MY_PACKAGE_REPLACED
+             comes from the system, and the install status through the
+             plugin's own explicit PendingIntent. -->
+        <receiver
+            android:name="com.devfrs.supabase_app_distribution.UpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

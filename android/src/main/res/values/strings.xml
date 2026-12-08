@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The notice posted after an update. Define the same names in the app's
+         res/values-<locale>/strings.xml to translate them. -->
+    <string name="supabase_app_distribution_channel">App updates</string>
+    <string name="supabase_app_distribution_updated">%1$s updated</string>
+    <string name="supabase_app_distribution_tap_to_open">Tap to open the new version.</string>
+</resources>
