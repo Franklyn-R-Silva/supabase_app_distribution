@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The publisher gives up on a request that gets no answer within 2 minutes (plus time for the body it sends, enough for about 128 kbit/s) instead of hanging until CI kills the job, retrying reads; a 200 answer that is not Supabase's JSON (an HTML page from a proxy) stops it with a readable error instead of a crash; and a `SUPABASE_SERVICE_ROLE_KEY` that cannot see the bucket, such as the publishable key, fails before the build instead of at the upload (#78).
+- The publisher reads `latest.json` past the CDN (`cacheNonce`), so a publish right after a `--mandatory` one keeps its `minSupportedBuild` and signing key; without `latest.json` it takes them from the newest `release.json` (#78).
+- Before moving `latest.json` the publisher lists the build folders again and stops if another publish took a build as high, which the 409 does not catch under another semver (`1.4.1+8` and `1.5.0+8`) and which would otherwise move the pointer back (#78).
+- The "file already exists" error covers only the uploads of a build, also when the resumable upload answers "400 Asset Already Exists", and says to drop `--no-build`/`--apk` when running again (#78).
+- Docs: the README gives the real order of the publish (APK, its check, `release.json`, `latest.json`), and docs/publishing.md says the project-wide file size limit (50 MB on Free) also applies to chunked uploads (#78).
 - The publisher never overwrites a published build: only `latest.json` is uploaded with upsert, so an APK or `release.json` that already exists (two publishes at once) stops the publish with a clear error before `latest.json` moves (#76).
 - The next build number goes above every `<semver>/<build>/` folder in the bucket, not only the one `latest.json` names, so a publish after a rollback, after `latest.json` was deleted, or after a publish that stopped halfway takes a new number instead of reusing one; a `--dry-run` uses the listing when the credentials are set (#76).
 - `prune` reads `latest.json` from the bucket with the publisher's credentials instead of through the CDN, which could serve the pointer from before a rollback and get the build devices are sent back to deleted (#76).
