@@ -185,7 +185,9 @@ gate; its fields win over the ones in `ThemeData`, field by field.
   clear of them, for example of a floating action button with
   `minimalMargin: EdgeInsetsDirectional.only(end: 16, bottom: 88)`, or below
   an app bar with `minimalAlignment: AlignmentDirectional.topEnd` and
-  `minimalMargin: EdgeInsetsDirectional.only(top: kToolbarHeight + 8, end: 16)`.
+  `minimalMargin: EdgeInsetsDirectional.only(top: kToolbarHeight + 8, end: 16)`. With
+  `askToReopen`, the pill floats above its prompt, clear of the prompt's
+  buttons.
 
 Most fields apply to every layout, and each field's dartdoc says what it does
 in each one:

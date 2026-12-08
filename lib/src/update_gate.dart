@@ -375,30 +375,12 @@ class _UpdateGateState extends State<UpdateGate> {
           : null,
       floating: floating,
     );
-    // The same tree whether the banner shows or not, and in every layout, so
-    // the app (and its navigator) is never rebuilt from scratch.
-    return Stack(
+    // The pill floats over the app, in no layout space, and above the reopen
+    // prompt, which would otherwise sit under it.
+    final app = Stack(
       fit: StackFit.expand,
       children: [
-        Column(
-          children: [
-            Expanded(
-              child: MediaQuery.removePadding(
-                context: context,
-                removeBottom: show && !floating,
-                child: widget.askToReopen
-                    ? ReopenPrompt(
-                        distribution: widget.distribution,
-                        texts: widget.texts,
-                        ready: _checked,
-                        child: widget.child,
-                      )
-                    : widget.child,
-              ),
-            ),
-            if (!floating) banner,
-          ],
-        ),
+        widget.child,
         if (floating)
           SafeArea(
             child: Padding(
@@ -410,6 +392,27 @@ class _UpdateGateState extends State<UpdateGate> {
               ),
             ),
           ),
+      ],
+    );
+    // The same tree whether the banner shows or not, and in every layout, so
+    // the app (and its navigator) is never rebuilt from scratch.
+    return Column(
+      children: [
+        Expanded(
+          child: MediaQuery.removePadding(
+            context: context,
+            removeBottom: show && !floating,
+            child: widget.askToReopen
+                ? ReopenPrompt(
+                    distribution: widget.distribution,
+                    texts: widget.texts,
+                    ready: _checked,
+                    child: app,
+                  )
+                : app,
+          ),
+        ),
+        if (!floating) banner,
       ],
     );
   }
