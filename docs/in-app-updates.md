@@ -74,7 +74,8 @@ foreground.
   why, and "Try again".
 
 The built-in UI uses the app's Material theme, announces progress and
-failures to screen readers, and reflows with large text. To draw your own, see
+failures to screen readers, and reflows with large text. To change its look,
+see [Styling the built-in UI](#styling-the-built-in-ui); to draw your own, see
 [Your own UI](#your-own-ui).
 
 ### Texts
@@ -107,6 +108,133 @@ UpdateGate(
   child: child!,
 )
 ```
+
+## Styling the built-in UI
+
+`UpdateGateTheme` changes the look of the built-in banner and blocking screen
+without touching the rest of the app. It is a `ThemeExtension`, so it is set
+once with the app's theme:
+
+```dart
+MaterialApp(
+  theme: ThemeData(
+    extensions: [
+      UpdateGateTheme(
+        bannerColor: const Color(0xFF0B3D2E),
+        bannerFailedColor: const Color(0xFF5C1A1A),
+        foregroundColor: Colors.white,
+        titleStyle: const TextStyle(fontWeight: FontWeight.w600),
+        bannerShape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        ),
+        bannerElevation: 4,
+        progressColor: const Color(0xFF3DDC97),
+        progressTrackColor: Colors.white24,
+        progressHeight: 6,
+        progressBorderRadius: BorderRadius.circular(3),
+        updateButtonStyle: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFF3DDC97),
+          foregroundColor: const Color(0xFF0B3D2E),
+        ),
+        laterButtonStyle: TextButton.styleFrom(foregroundColor: Colors.white),
+        transition: UpdateBannerTransition.slide,
+        animateProgress: true,
+      ),
+    ],
+  ),
+  builder: (context, child) => UpdateGate(distribution: updates, child: child!),
+)
+```
+
+Every field is optional, and one left `null` keeps today's look, taken from
+the app's `ColorScheme` and `TextTheme`. `UpdateGate(theme: ...)` styles one
+gate; its fields win over the ones in `ThemeData`, field by field.
+
+| Part | Fields |
+| --- | --- |
+| Banner | `bannerColor`, `bannerFailedColor`, `foregroundColor` (texts and icons), `bannerShape`, `bannerElevation`, `bannerPadding` |
+| Texts | `titleStyle`, `bodyStyle` (notes and progress), `errorStyle` |
+| Progress | `progressColor`, `progressTrackColor`, `progressHeight`, `progressBorderRadius` |
+| Buttons | `updateButtonStyle`, `laterButtonStyle` |
+| Blocking screen | `requiredBackgroundColor`, `requiredIcon`, `requiredIconColor`, `requiredIconSize`, `requiredTitleStyle`, `requiredBodyStyle` |
+| Motion | `transition`, `transitionDuration`, `transitionCurve`, `animateProgress` |
+| Layout | `layout`, `minimalAlignment`, `minimalMargin` |
+
+### Layouts
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/layouts.png" alt="The notes app four times: the standard banner styled dark green with rounded top corners and a thick green bar at 62%; the compact layout, one line reading 1.4.0 (31.1 MB) with Update and a close icon; the minimal layout, a floating pill reading Update with a close icon above the floating action button; and the same pill showing a progress ring at 62%" width="860">
+</p>
+
+- **`UpdateBannerLayout.standard`** (the default): the banner below the app,
+  with the version, the notes and two buttons.
+- **`compact`**: one line, 48 dp tall: the version, "Update" and a close icon
+  for "Not now". Tapping the version opens the notes under the line (the gate
+  sits above the app's navigator, so there is no bottom sheet). While
+  downloading, the progress is a thin line along the top edge, with the
+  percentage; a failure turns the line red and offers a retry icon.
+- **`minimal`**: a pill floating over the app, in no layout space, so the app
+  keeps all its padding. Tap it to update; tap its close icon, or long-press
+  it, for "Not now". While downloading it shows a progress ring. Place it with
+  `minimalAlignment` (`AlignmentDirectional.bottomEnd` by default) and
+  `minimalMargin` (16 by default), for example clear of a floating action
+  button: `minimalMargin: EdgeInsets.only(right: 16, bottom: 88)`.
+
+Every field applies to every layout: the pill takes the banner's colors,
+shape (a stadium by default) and elevation (3 by default). The blocking
+screen of a required update fills the screen in every layout, because it has
+to block. A banner from `bannerBuilder` always sits below the app.
+
+The banner always sits at the bottom. At the top it would take the status
+bar's place from the app's `AppBar`, whose colors set the status bar icons;
+for the top of the screen, use `minimal` with
+`minimalAlignment: AlignmentDirectional.topEnd`.
+
+### Motion
+
+`transition` brings the banner in and out: `slide`, `fade`, `size` or `none`
+(the default), over `transitionDuration` (250 ms) with `transitionCurve`
+(`Curves.easeOutCubic`). With a transition, the steps (idle, downloading,
+installing, failed) cross-fade too. `animateProgress: true` makes the
+progress glide from one value to the next instead of jumping. The transition
+also brings a `bannerBuilder`'s banner in and out.
+
+When the system asks to remove animations (Android's "Remove animations",
+`MediaQuery.disableAnimations`), nothing moves.
+
+### Dark mode
+
+Put another `UpdateGateTheme` in `darkTheme`. When the app switches between
+the two, the colors, styles and sizes blend over the theme's animation, and a
+running download goes on.
+
+### Accessibility
+
+- **Contrast.** Custom colors can make text unreadable: keep a contrast of
+  at least 4.5:1 between `foregroundColor` and both `bannerColor` and
+  `bannerFailedColor`, and between each button's text and background. The
+  example above does.
+- **Tap targets.** Every button keeps its 48 × 48 dp tap target, the icons of
+  the compact layouts included; a button style keeps it unless it sets
+  `minimumSize` or `tapTargetSize`.
+- **Screen readers.** Progress and failures stay live regions in every layout.
+  The pill reads in full ("Version 1.4.0 is available (31.1 MB)", then
+  "Update"), and the compact version says whether its notes are open.
+- **Large text.** At 200% the compact line wraps to two lines instead of
+  cutting its buttons off.
+
+### Styling or your own UI
+
+The theme changes how the built-in UI looks: colors, fonts, shapes, the
+progress, the motion and the layout. When the banner has to hold something
+else, such as the app's own components, an image or another order of
+elements, draw it with the [builders](#your-own-ui). A builder can read the
+app's theme to stay consistent:
+`Theme.of(context).extension<UpdateGateTheme>()`.
+
+The [example](../example/lib/main.dart) has a styled variant
+(`--dart-define=STYLED=true`) and switches between the three layouts from its
+home screen.
 
 ## Your own UI
 
