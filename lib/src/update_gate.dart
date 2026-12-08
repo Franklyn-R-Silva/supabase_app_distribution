@@ -303,7 +303,10 @@ class _UpdateGateState extends State<UpdateGate> {
     // fetching the same file while the app sits open. onShow, not onResume:
     // a resume also follows the notification shade or a system dialog, which
     // never hide the app. Hidden, the timer stops: onShow checks on return.
-    _lifecycle = AppLifecycleListener(onShow: _check);
+    _lifecycle = AppLifecycleListener(
+      onShow: _check,
+      onHide: () => _timer?.cancel(),
+    );
     _check();
   }
 
