@@ -28,9 +28,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # All branches, so origin/main is there for the next step.
+          fetch-depth: 0
           persist-credentials: false
 
-      # First, so a mistyped tag fails in seconds instead of after the tests.
+      # A tag on a branch that was never merged would publish unreviewed code,
+      # and pub.dev can't delete a version. publish and release need verify.
+      - name: Verify the tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main. Merge the release commit, then tag it on main."
+            exit 1
+          fi
+
+      # Before the tests, so a mistyped tag fails in seconds instead of after.
       - name: Verify tag matches pubspec version
         run: |
           tag="${GITHUB_REF_NAME#v}"
