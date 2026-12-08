@@ -331,8 +331,8 @@ class _UpdateGateState extends State<UpdateGate> {
 
   Future<void> _update() async {
     // A tap during a check (say, back from a cancelled installer) waits for
-    // it, then updates to what it found.
-    await _checking;
+    // it, then updates to what it found. Without one it starts at once.
+    if (_checking != null) await _checking;
     final release = _release;
     // A banner hidden with "Not now" stays tappable while it animates away.
     if (release == null ||
