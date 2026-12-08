@@ -20,6 +20,7 @@ class UpdateTexts {
     this.requiredTitle = 'Update required',
     this.requiredBody = _requiredBody,
     this.update = 'Update',
+    this.install = 'Install',
     this.later = 'Not now',
     this.downloading = _downloading,
     this.installing = 'Installing the update…',
@@ -48,6 +49,9 @@ class UpdateTexts {
 
   /// Button that downloads and installs.
   final String update;
+
+  /// [update] when the APK is already downloaded ([UpdateState.downloaded]).
+  final String install;
 
   /// Button that hides the banner until a newer release or the next start.
   final String later;

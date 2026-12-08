@@ -61,7 +61,8 @@ foreground.
   "Update" and "Not now". "Not now" hides it until a newer release or the next
   start. While downloading, the banner shows the progress. When the APK is
   already downloaded ([in the background](#downloading-in-the-background)),
-  the banner says it is ready to install and "Update" installs it at once.
+  the banner says it is ready to install, and its button, "Install" (on the
+  required screen too), installs it at once.
 - **Required update**: when `release.isRequiredFor(installedBuild)` is true,
   that is, the installed build is below the release's `minSupportedBuild` (the
   publisher's `--mandatory` sets it), the app is replaced by a screen that
@@ -94,7 +95,8 @@ UpdateGate(
     ready: (r) => 'Version ${r.semver} is ready',
     requiredTitle: 'Please update',
     requiredBody: (r) => 'Install version ${r.semver} to continue.',
-    update: 'Install',
+    update: 'Get it',
+    install: 'Install now',
     later: 'Later',
     downloading: (percent) =>
         percent == null ? 'Downloading…' : 'Downloading… $percent%',

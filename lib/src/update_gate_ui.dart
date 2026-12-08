@@ -151,6 +151,7 @@ Widget _status(
     );
   }
   final failed = u.step == UpdateStep.failed;
+  final update = u.downloaded ? texts.install : texts.update;
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
@@ -177,7 +178,7 @@ Widget _status(
           FilledButton(
             style: t.updateButtonStyle,
             onPressed: u.update,
-            child: Text(failed ? texts.retry : texts.update),
+            child: Text(failed ? texts.retry : update),
           ),
         ],
       ),
@@ -242,7 +243,9 @@ class _BannerState extends State<_Banner> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              widget.texts.available(u.release),
+              (u.downloaded ? widget.texts.ready : widget.texts.available)(
+                u.release,
+              ),
               style: theme.textTheme.titleSmall
                   ?.copyWith(color: t.foregroundColor)
                   .merge(t.titleStyle),
@@ -299,7 +302,7 @@ class _BannerState extends State<_Banner> {
           );
     final version = Text(
       texts.shortVersion(release),
-      semanticsLabel: texts.available(release),
+      semanticsLabel: (u.downloaded ? texts.ready : texts.available)(release),
     );
     final (Widget lead, List<Widget> actions) = switch (u.step) {
       UpdateStep.idle => (
@@ -323,7 +326,7 @@ class _BannerState extends State<_Banner> {
           FilledButton(
             style: t.updateButtonStyle,
             onPressed: u.update,
-            child: Text(texts.update),
+            child: Text(u.downloaded ? texts.install : texts.update),
           ),
           ?close,
         ],
@@ -443,6 +446,8 @@ class _BannerState extends State<_Banner> {
     final label = u.step == UpdateStep.installing
         ? texts.installing
         : texts.downloading(u.percent);
+    final title = u.downloaded ? texts.ready : texts.available;
+    final update = u.downloaded ? texts.install : texts.update;
     final children = switch (u.step) {
       UpdateStep.idle => [
         Flexible(
@@ -451,10 +456,7 @@ class _BannerState extends State<_Banner> {
             onPressed: u.update,
             onLongPress: u.later,
             icon: const Icon(Icons.upgrade),
-            label: Text(
-              texts.update,
-              semanticsLabel: '${texts.available(u.release)}\n${texts.update}',
-            ),
+            label: Text(update, semanticsLabel: '${title(u.release)}\n$update'),
           ),
         ),
         ?close,

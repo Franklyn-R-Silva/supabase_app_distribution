@@ -131,7 +131,7 @@ void main() {
     await _pump(tester, fake);
     expect(find.text('Version 1.1.0 is ready to install'), findsOneWidget);
 
-    await tester.tap(find.text('Update'));
+    await tester.tap(find.text('Install'));
     await tester.pump();
     expect(find.text('Installing the update…'), findsOneWidget);
 
@@ -144,6 +144,40 @@ void main() {
     fake.onProgress!(50, 100);
     await tester.pump();
     expect(find.text('Downloading the update… 50%'), findsOneWidget);
+  });
+
+  testWidgets('every layout says an update already downloaded is ready', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    for (final layout in UpdateBannerLayout.values) {
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => UpdateGate(
+            distribution: _FakeDistribution(_release())..downloaded = true,
+            theme: UpdateGateTheme(layout: layout),
+            child: child!,
+          ),
+          home: const Scaffold(body: Text('app')),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Install'), findsOneWidget, reason: layout.name);
+      expect(
+        find.bySemanticsLabel(RegExp('^Version 1.1.0 is ready to install')),
+        findsOneWidget,
+        reason: layout.name,
+      );
+      await tester.pumpWidget(const SizedBox());
+    }
+
+    await _pump(
+      tester,
+      _FakeDistribution(_release(minSupportedBuild: 8))..downloaded = true,
+    );
+    expect(find.text('Update required'), findsOneWidget);
+    expect(find.text('Install'), findsOneWidget);
+    handle.dispose();
   });
 
   testWidgets('a fake without isDownloaded still shows the update', (
