@@ -457,6 +457,13 @@ class Publisher {
         }
       }
       String? package;
+      // Without aapt2 the versionCode goes unchecked: a warning only for the
+      // default build of a first release, which carries the build number.
+      final needsAapt2 =
+          published != null ||
+          !building ||
+          split ||
+          app.config['build_command'] != null;
       final apks =
           <
             ({
@@ -497,7 +504,7 @@ class Publisher {
           build: dryRun && building ? null : buildNumber,
           folder: folder,
           folderFromGradle: app.config['folder'] == null,
-          published: published != null,
+          needsAapt2: needsAapt2,
           publishedPackage: published?.packageName,
         );
         // An APK built before carries the .env of that day, not today's.
@@ -826,7 +833,7 @@ class Publisher {
     required int? build,
     required String folder,
     required bool folderFromGradle,
-    required bool published,
+    required bool needsAapt2,
     required String? publishedPackage,
   }) async {
     final ({String package, int versionCode}) badging;
@@ -835,10 +842,11 @@ class Publisher {
           await (_apkBadging?.call(apk) ??
               readApkBadging(apk, appRoot: root, environment: environment));
     } on BuildToolUnavailable catch (e) {
-      // As for the signing key: once devices run a release, a wrong
-      // versionCode would re-offer the update forever, so stop; before the
-      // first release there is no one to strand, so warn.
-      if (published) {
+      // A wrong versionCode re-offers the update forever once devices run a
+      // release, and on a first one (a prebuilt APK, per ABI without the -P
+      // flag, a build_command's own number) makes the devices installed from
+      // it skip every build up to it: stop.
+      if (needsAapt2) {
         throw PublishException(
           '${e.message}\n\nThe versionCode of the APK cannot be checked '
           'without aapt2, so nothing was published.',

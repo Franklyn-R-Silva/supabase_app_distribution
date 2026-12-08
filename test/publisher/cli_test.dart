@@ -900,7 +900,25 @@ supabase_app_distribution:
     expect(fake.manifest(latest).build, 3);
   });
 
-  test('without aapt2, stops once a release is out and warns before', () async {
+  test('without aapt2, stops once a release is out or when the APK may not '
+      'carry the build, and warns before', () async {
+    // A first release from a prebuilt APK, per ABI, or a build_command.
+    pubspec();
+    File('${app.path}/old.apk').writeAsBytesSync([1]);
+    expect(await run(['--apk', 'old.apk', '--notes', 'x'], aapt2: false), 1);
+    final split = ['--split-per-abi', '--notes', 'x'];
+    expect(await run(split, aapt2: false, abis: ['arm64-v8a']), 1);
+    pubspec(
+      'name: shop\nversion: 1.0.0+3\n'
+      'supabase_app_distribution:\n  build_command: make apk\n',
+    );
+    expect(await run(['--notes', 'x'], aapt2: false), 1);
+    expect(
+      RegExp('cannot be checked without aapt2').allMatches('$err'),
+      hasLength(3),
+    );
+    expect(fake.objects, isEmpty);
+
     pubspec();
     expect(await run(['--notes', 'x'], aapt2: false), 0, reason: '$err');
     expect(out.toString(), contains('versionCode of the APK was not checked'));

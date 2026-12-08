@@ -262,8 +262,10 @@ never the semver: as text, `1.9.0` comes after `1.10.0`.
   `--build-number` is refused: devices would install it, still report the old
   build, and be offered the same update forever. This reads the APK with
   `aapt2` from the Android SDK build-tools, next to `apksigner`. Without
-  `aapt2` the publish stops once a release is out, and only warns before the
-  first one.
+  `aapt2` the publish stops once a release is out, and also on the first one
+  when the APK may not carry the build number: `--apk`, `--no-build`,
+  `--split-per-abi` or a `build_command`. Only the default build of a first
+  release goes on, with a warning.
 
 ## Signing key
 
