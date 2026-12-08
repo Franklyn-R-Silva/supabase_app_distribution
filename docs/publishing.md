@@ -86,6 +86,13 @@ In this order, and each step stops the publish when it fails:
    so devices never see a release whose APK is not there. Before moving the
    pointer it lists the build folders again, and stops if another publish
    took a build as high meanwhile.
+8. Sends a "check now" notice over Supabase Realtime Broadcast, through
+   `POST /realtime/v1/api/broadcast` with the same credentials, on the topic
+   `app_distribution:<folder>`, for the apps with
+   [`listenForReleases`](in-app-updates.md#what-the-user-sees). It carries no
+   release data. Unlike the steps above, a failure only warns: one attempt,
+   given 10 s, and the apps find the release on their next check anyway.
+   `--no-notify` skips it, and `--dry-run` prints it.
 
 ## First install
 
@@ -141,6 +148,7 @@ unknown apps** for the app itself too (see
 | `--bucket <name>` | Storage bucket. Wins over `pubspec.yaml`. |
 | `--allow-new-signing-key` | Publish an APK signed with a different key (see below). |
 | `--split-per-abi` | Build and publish one APK per ABI (see below). |
+| `--no-notify` | Send no Realtime notice to the apps that listen for releases. |
 | `-h`, `--help` | Usage. |
 
 `dart run supabase_app_distribution init [--bucket <name>]` sets up the bucket
@@ -441,6 +449,8 @@ dart run supabase_app_distribution halt           # stop it
 - `promote`, or `rollout 100`, points `latest.json` at the candidate and
   deletes `candidate.json`. Every device then gets the same APK, with the same
   SHA-256, that the first ones ran.
+- `rollout <percent>` and `promote` send the Realtime notice too, as a
+  publish does (`--no-notify` skips it); `halt` sends none.
 - `halt` deletes `candidate.json`, even one broken by a hand edit. Devices
   that have not installed the release no longer get it. Those that did keep
   it, since Android refuses a lower build; publish the fix to reach them (see

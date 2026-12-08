@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 // shortcut: Flutter 3.50 deprecates this import for package:material_ui,
 // which the older Flutter versions this package supports lack; switch
@@ -128,7 +129,8 @@ class UpdateTexts {
 /// ```
 ///
 /// It checks when the app starts and each time it comes back to the
-/// foreground, and every [checkEvery] while in the foreground if set. An
+/// foreground, every [checkEvery] while in the foreground if set, and soon
+/// after the publisher announces a release with [listenForReleases]. An
 /// optional update shows a banner below the app; a release the installed
 /// build may no longer run ([ReleaseManifest.isRequiredFor]) replaces the app
 /// with a screen that cannot be dismissed.
@@ -144,6 +146,7 @@ class UpdateGate extends StatefulWidget {
     this.askToReopen = false,
     this.theme,
     this.checkEvery,
+    this.listenForReleases = false,
   });
 
   /// Where the releases come from.
@@ -212,6 +215,21 @@ class UpdateGate extends StatefulWidget {
   /// check, whatever started it, and a failed check waits for the next one.
   /// Nothing runs in the background: the return checks at once.
   final Duration? checkEvery;
+
+  /// Checks soon after the publisher announces a release over Supabase
+  /// Realtime ([SupabaseAppDistribution.releaseNotices]), while the app is in
+  /// the foreground; off by default.
+  ///
+  /// The gate holds a Realtime connection only while the app is in the
+  /// foreground, and the plan caps concurrent connections (200 on Free), so
+  /// for a large fleet prefer [checkEvery]. After a notice it waits 60 s, the
+  /// time the CDN may serve the previous `latest.json`, plus up to 30 s at
+  /// random, so the fleet does not check in the same second; several notices
+  /// meanwhile start one check. It checks the same way after rejoining the
+  /// channel following a disconnect, since a notice may have been missed.
+  /// The notice carries nothing: a fake one only costs one more read of
+  /// `latest.json`.
+  final bool listenForReleases;
 
   @override
   State<UpdateGate> createState() => _UpdateGateState();
@@ -295,6 +313,10 @@ class _UpdateGateState extends State<UpdateGate> {
   // The next check of checkEvery, if any.
   Timer? _timer;
 
+  // The release notices listened to, and the check a notice is waiting for.
+  StreamSubscription<void>? _notices;
+  Timer? _noticeCheck;
+
   @override
   void initState() {
     super.initState();
@@ -304,21 +326,33 @@ class _UpdateGateState extends State<UpdateGate> {
     // a resume also follows the notification shade or a system dialog, which
     // never hide the app. Hidden, the timer stops: onShow checks on return.
     _lifecycle = AppLifecycleListener(
-      onShow: _check,
-      onHide: () => _timer?.cancel(),
+      onShow: () {
+        _check();
+        _listen();
+      },
+      onHide: () {
+        _timer?.cancel();
+        _unlisten();
+      },
     );
     _check();
+    _listen();
   }
 
   @override
   void didUpdateWidget(UpdateGate oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.checkEvery != oldWidget.checkEvery) _schedule();
+    if (widget.listenForReleases != oldWidget.listenForReleases) {
+      _unlisten();
+      _listen();
+    }
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _unlisten();
     _lifecycle.dispose();
     super.dispose();
   }
@@ -337,6 +371,39 @@ class _UpdateGateState extends State<UpdateGate> {
     final hidden =
         state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
     _timer = every == null || hidden ? null : Timer(every, _check);
+  }
+
+  // Only in the foreground: a hidden app holds no Realtime connection, so the
+  // plan's quota counts only the devices in use.
+  void _listen() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (!widget.listenForReleases ||
+        _notices != null ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      return;
+    }
+    _notices = widget.distribution.releaseNotices().listen(
+      // 60 s for the CDN to serve the new latest.json, then up to 30 s at
+      // random; a notice during the wait joins it.
+      (_) => _noticeCheck ??= Timer(
+        Duration(milliseconds: 60000 + Random().nextInt(30001)),
+        () {
+          _noticeCheck = null;
+          _check();
+        },
+      ),
+      // The start, the return and checkEvery still check.
+      onError: (Object e) =>
+          debugPrint('supabase_app_distribution: release notices failed: $e'),
+    );
+  }
+
+  void _unlisten() {
+    _noticeCheck?.cancel();
+    _noticeCheck = null;
+    _notices?.cancel();
+    _notices = null;
   }
 
   Future<void> _run() async {

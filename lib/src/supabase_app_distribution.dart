@@ -737,6 +737,56 @@ class SupabaseAppDistribution {
       (await _info)['canAskToReopen'] == true &&
       await canRequestInstalls() &&
       !await canReopenAfterUpdate();
+
+  /// The publisher's "check now" notices for this app, over Realtime
+  /// Broadcast: what `UpdateGate.listenForReleases` listens to.
+  ///
+  /// Listening subscribes to the public topic of [folder]
+  /// ([StorageLayout.releaseTopic]) through [client]; cancelling removes the
+  /// channel. A notice comes for each broadcast, whatever it carries, and
+  /// after the channel joins again following a disconnect, since one may
+  /// have been missed. Only [checkForUpdate] says whether a release is out.
+  ///
+  /// Never emits outside Android. A project that allows only private
+  /// channels refuses the join, and nothing comes.
+  Stream<void> releaseNotices() {
+    RealtimeChannel? channel;
+    late final StreamController<void> notices;
+    notices = StreamController<void>(
+      onListen: () async {
+        if (!_isAndroid) return;
+        final String app;
+        try {
+          app = folder ?? (await _info)['packageName']! as String;
+        } on Object catch (e) {
+          notices.addError(e);
+          return;
+        }
+        if (!notices.hasListener) return; // Cancelled meanwhile.
+        var missed = false;
+        channel = client.channel(StorageLayout.releaseTopic(app))
+          ..onBroadcast(
+            event: StorageLayout.releaseEvent,
+            callback: (_) => notices.add(null),
+          )
+          ..subscribe((status, _) {
+            if (status == RealtimeSubscribeStatus.subscribed) {
+              if (missed) notices.add(null);
+              missed = false;
+            } else if (status != RealtimeSubscribeStatus.closed) {
+              // An error or a timeout: the client joins again by itself.
+              missed = true;
+            }
+          });
+      },
+      onCancel: () async {
+        final joined = channel;
+        channel = null;
+        if (joined != null) await client.removeChannel(joined);
+      },
+    );
+    return notices.stream;
+  }
 }
 
 /// How often a download touches its lock; one left untouched three times as

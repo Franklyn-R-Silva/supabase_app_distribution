@@ -75,6 +75,47 @@ end of the last check, whatever started it; in the background nothing runs, and
 the return checks at once. It is off by default: most apps leave the foreground
 often enough.
 
+To hear of a release soon after it is published, `listenForReleases`
+subscribes to a Supabase Realtime Broadcast topic of the app's folder, on
+which the publisher sends a "check now" notice once `latest.json` has moved:
+
+```dart
+builder: (context, child) => UpdateGate(
+  distribution: updates,
+  listenForReleases: true,
+  child: child!,
+),
+```
+
+- **When it checks.** After a notice the app waits 60 s, the time the Storage
+  CDN may still serve the previous `latest.json`, then up to 30 s more at
+  random, so the fleet does not check in the same second. Notices during the
+  wait start one check. After rejoining the channel following a lost
+  connection it checks the same way, since a notice may have been missed.
+- **The notice carries nothing.** Anyone with the project's publishable key
+  can send to a public channel, so a fake notice can only make the apps read
+  `latest.json` once more. `latest.json` stays the only source of truth.
+- **Only in the foreground.** The gate subscribes at start and on each
+  return to the foreground, and leaves the channel when the app goes to the
+  background or the gate is disposed, so only the devices in use hold a
+  Realtime connection. It is the client's own WebSocket, shared with the
+  app's other channels.
+- **The quota.** Realtime caps the concurrent connections of a project: 200
+  on the Free plan and 500 on Pro, counting the app's own Realtime use. With
+  more devices in the foreground at once, use `checkEvery` instead. Messages
+  are no concern: a publish counts one per device listening, against 2
+  million a month on Free.
+- **Private-only projects.** The topic is a public channel. A project with
+  "Allow public access" turned off in its Realtime settings refuses the join
+  (`PrivateOnly`), so no notice arrives: use `checkEvery` there.
+- Outside Android it subscribes to nothing.
+
+Which one: `checkEvery` costs one small GET per device per interval, with no
+limit on devices; `listenForReleases` brings the update within about 90 s of
+the publish, up to the connection quota. Both can be on: a notice missed
+then waits for the next interval. The publisher's `--no-notify` skips the
+notice (see [Publishing](publishing.md#options)).
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/states.png" alt="A notes app in four states: the optional-update banner with Not now and Update; the banner downloading at 62%; a failed download in red with Not now and Try again; and the full-screen Update required page with the notes and an Update button" width="860">
 </p>
@@ -381,8 +422,8 @@ The gate still:
   shows, and hides it while the keyboard is open;
 - shows the required screen in place of the app's navigator, so Back leaves
   the app instead of entering it;
-- checks at start, on every resume and after `checkEvery`, never two at a
-  time.
+- checks at start, on every resume, after `checkEvery` and after a release
+  notice (`listenForReleases`), never two at a time.
 
 What the builders own:
 

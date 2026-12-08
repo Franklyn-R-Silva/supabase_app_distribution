@@ -26,6 +26,7 @@ const _flags = {
   '--allow-new-signing-key',
   '--yes',
   '--split-per-abi',
+  '--no-notify',
   '--help',
 };
 const _options = {
@@ -43,8 +44,8 @@ const _commands = {
   'link': <String>{},
   'prune': {'--dry-run', '--yes', '--keep'},
   // `rollout 50` is read as --rollout 50.
-  'rollout': {'--dry-run', '--rollout'},
-  'promote': {'--dry-run'},
+  'rollout': {'--dry-run', '--rollout', '--no-notify'},
+  'promote': {'--dry-run', '--no-notify'},
   'halt': {'--dry-run'},
 };
 
@@ -87,6 +88,9 @@ Options:
                            installed app has to be reinstalled by hand.
   --split-per-abi          Build and publish one APK per ABI; each device
                            downloads only its own.
+  --no-notify              Send no Realtime notice to the apps that listen
+                           for releases (a publish, rollout and promote send
+                           one).
   --keep <n>               prune: how many of the newest builds stay (1 or
                            more).
   --yes                    prune: delete without asking.
@@ -563,6 +567,7 @@ class Publisher {
         if (candidate != null && rollout == null) {
           out.writeln('Would then delete candidate.json.');
         }
+        await _notify(storage, folder, flags);
         out.writeln('--dry-run: nothing was built, edited or uploaded.');
         return;
       }
@@ -626,6 +631,7 @@ class Publisher {
           );
         }
       }
+      await _notify(storage, folder, flags);
       if (pruneKeep != null) {
         // The release is out whatever happens here: a failed prune only warns.
         try {
@@ -647,6 +653,31 @@ class Publisher {
       }
     } finally {
       storage.close();
+    }
+  }
+
+  /// Tells the apps that listen for releases (`UpdateGate.listenForReleases`)
+  /// to check now, unless `--no-notify`; `--dry-run` only prints it. The
+  /// release is out whatever happens here: a failure only warns.
+  Future<void> _notify(Storage storage, String folder, Set<String> flags) async {
+    final topic = StorageLayout.releaseTopic(folder);
+    if (flags.contains('--no-notify')) return;
+    if (flags.contains('--dry-run')) {
+      out.writeln(
+        'Would broadcast "${StorageLayout.releaseEvent}" on the Realtime topic '
+        '$topic.',
+      );
+      return;
+    }
+    try {
+      await storage.broadcast(topic, StorageLayout.releaseEvent);
+      out.writeln('Notified the apps listening on the Realtime topic $topic.');
+      // Anything: an exit code now would make CI publish build + 1.
+    } catch (e) {
+      out.writeln(
+        'warning: the Realtime notice on $topic failed: $e\nThe release is '
+        'out: apps find it on their next check.',
+      );
     }
   }
 
@@ -1139,7 +1170,7 @@ class Publisher {
       if (percent < 100) {
         if (dryRun) {
           out.writeln('--dry-run: would raise it to $percent%.');
-          return;
+          return _notify(storage, folder, flags);
         }
         await unchanged();
         await storage.uploadText(
@@ -1149,7 +1180,7 @@ class Publisher {
           overwrite: true,
         );
         out.writeln('${candidate.version} now goes to $percent% of devices.');
-        return;
+        return _notify(storage, folder, flags);
       }
       // As a publish: a later release never lowers a forced update.
       final promoted = ReleaseManifest.fromJson({
@@ -1165,7 +1196,7 @@ class Publisher {
           '--dry-run: would point latest.json at ${candidate.version} and '
           'delete candidate.json.',
         );
-        return;
+        return _notify(storage, folder, flags);
       }
       await unchanged();
       // latest.json first: should the delete fail, apps skip a candidate
@@ -1185,6 +1216,7 @@ class Publisher {
         );
       }
       out.writeln('Promoted ${candidate.version}: every device gets it now.');
+      await _notify(storage, folder, flags);
     } finally {
       storage.close();
     }
