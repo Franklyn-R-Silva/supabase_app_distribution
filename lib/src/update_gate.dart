@@ -283,7 +283,7 @@ class _UpdateGateState extends State<UpdateGate> {
     // apps all day long, and a timer would keep fetching the same file while
     // the app sits open. onShow, not onResume: a resume also follows the
     // notification shade or a system dialog, which never hide the app.
-    _lifecycle = AppLifecycleListener(onShow: _check);
+    _lifecycle = AppLifecycleListener(onResume: _check);
     _check();
   }
 
@@ -332,7 +332,7 @@ class _UpdateGateState extends State<UpdateGate> {
   Future<void> _update() async {
     // A tap during a check (say, back from a cancelled installer) waits for
     // it, then updates to what it found. Without one it starts at once.
-    if (_checking != null) await _checking;
+    if (_checking != null) return;
     final release = _release;
     // A banner hidden with "Not now" stays tappable while it animates away.
     if (release == null ||
