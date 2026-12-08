@@ -161,7 +161,9 @@ class Publisher {
        _signingCert = signingCert,
        _apkBadging = apkBadging,
        _packageRoot = packageRoot,
-       _readLine = readLine ?? stdin.readLineSync;
+       // No terminal (CI, a pipe): no answer rather than waiting or EOF.
+       _readLine =
+           readLine ?? (() => stdin.hasTerminal ? stdin.readLineSync() : null);
 
   /// The root of the Flutter app.
   final String root;
@@ -224,6 +226,13 @@ class Publisher {
     final local = readPubspecVersion(app.pubspec);
     final minBuild = _positiveInt(options['--min-build'], '--min-build');
     final pruneKeep = _positiveInt(app.config['prune_keep'], 'prune_keep');
+    if (pruneKeep == 1) {
+      throw const PublishException(
+        'prune_keep must be 2 or more: devices may read the previous '
+        'latest.json from the CDN for up to 60 s after a publish, and its '
+        'build must still be there.',
+      );
+    }
 
     final storage = Storage(url, app.bucket, out);
     try {
@@ -401,10 +410,18 @@ class Publisher {
       if (pruneKeep != null) {
         // The release is out whatever happens here: a failed prune only warns.
         try {
-          await _prune(storage, folder, pruneKeep, dryRun: false, ask: false);
-        } on PublishException catch (e) {
+          await _prune(
+            storage,
+            folder,
+            pruneKeep,
+            dryRun: false,
+            ask: false,
+            published: json,
+          );
+          // Anything: an exit code now would make CI publish build + 1.
+        } catch (e) {
           out.writeln(
-            'warning: prune_keep failed: ${e.message}\nRetry with `dart run '
+            'warning: prune_keep failed: $e\nRetry with `dart run '
             'supabase_app_distribution prune --keep $pruneKeep`.',
           );
         }
@@ -635,13 +652,24 @@ class Publisher {
     int keep, {
     required bool dryRun,
     required bool ask,
+    String? published,
   }) async {
     // Where devices may be sent next; a later pointer is one more path here.
     final pointers = [StorageLayout.latest(folder)];
     final pinned = <String, String>{};
     for (final pointer in pointers) {
-      final text = await storage.readPublic(pointer);
-      if (text == null) continue;
+      // After a publish, its own manifest: the CDN may still serve the old one.
+      final text = pointer == StorageLayout.latest(folder) && published != null
+          ? published
+          : await storage.readPublic(pointer);
+      // Unreadable is not "nothing to keep": a private bucket also reads as
+      // missing, and the build devices are sent to would go.
+      if (text == null) {
+        throw PublishException(
+          '${storage.publicUrl(pointer)} not found: nothing is deleted '
+          'without the pointer.',
+        );
+      }
       final ReleaseManifest manifest;
       try {
         manifest = ReleaseManifest.decode(text);
@@ -715,6 +743,11 @@ class Publisher {
     if (ask) {
       out.write('Delete them? (--yes skips this question) [y/N] ');
       final answer = _readLine()?.trim().toLowerCase();
+      if (answer == null) {
+        throw const PublishException(
+          'No terminal to confirm the deletion: pass --yes.',
+        );
+      }
       if (answer != 'y' && answer != 'yes') {
         out.writeln('Nothing was deleted.');
         return;

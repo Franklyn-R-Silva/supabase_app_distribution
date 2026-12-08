@@ -22,6 +22,9 @@ class FakeSupabase {
 
   /// The paths of each delete request.
   final deletes = <List<String>>[];
+
+  /// When set, every delete answers 200 with this body and deletes nothing.
+  String? deleteReply;
   bool publisher = true;
   final _uploads =
       <({String key, String type, int length, BytesBuilder data})>[];
@@ -125,6 +128,7 @@ class FakeSupabase {
             ((jsonDecode(utf8.decode(body)) as Map)['prefixes'] as List)
                 .cast<String>();
         deletes.add(paths);
+        if (deleteReply != null) return reply(200, deleteReply!);
         return reply(
           200,
           jsonEncode([
@@ -646,6 +650,9 @@ supabase_app_distribution:
       );
       expect(await run(['prune', '--keep', '1'], answer: 'n'), 0);
       expect(out.toString(), contains('Nothing was deleted.'));
+      // No terminal to answer (CI, a pipe): an error, not a silent success.
+      expect(await run(['prune', '--keep', '1']), 1);
+      expect(err.toString(), contains('pass --yes'));
       expect(fake.objects.keys, before);
       expect(fake.deletes, isEmpty);
 
@@ -662,14 +669,82 @@ supabase_app_distribution:
       expect(await run(['prune', '--yes']), 1);
       expect(err.toString(), contains('prune needs --keep'));
       expect(await run(['--keep', '1']), 64);
+      // Devices may hold the previous latest.json for 60 s after a publish.
+      pubspec(
+        'name: shop\nversion: 1.0.0+3\n'
+        'supabase_app_distribution:\n  prune_keep: 1\n',
+      );
+      expect(await run(['--notes', 'x']), 1);
+      expect(err.toString(), contains('prune_keep must be 2 or more'));
       expect(builds, isEmpty);
       expect(fake.objects, hasLength(2));
+    });
+
+    test('deletes nothing without a readable latest.json', () async {
+      pubspec();
+      for (var b = 9; b <= 12; b++) {
+        addBuild('1.0.0', b);
+      }
+      // Deleted, or the bucket made private: both read as missing.
+      expect(await run(['prune', '--keep', '2', '--yes']), 1);
+      expect(err.toString(), contains('latest.json not found'));
+      fake.objects['$base/latest.json'] = utf8.encode('{"build": ');
+      expect(await run(['prune', '--keep', '2', '--yes']), 1);
+      expect(err.toString(), contains('not a valid manifest'));
+      expect(fake.deletes, isEmpty);
+    });
+
+    test('also keeps the build folder the url of latest.json names', () async {
+      pubspec();
+      for (var b = 9; b <= 12; b++) {
+        addBuild('1.0.0', b);
+      }
+      // A hand edit that moved the url back to 9 but not the build number.
+      publish(
+        ReleaseManifest(
+          semver: '1.0.0',
+          build: 12,
+          url:
+              '${fake.url}/storage/v1/object/public/$base/1.0.0/9/'
+              'app-release.apk',
+          sha256: 's',
+        ),
+      );
+      expect(await run(['prune', '--keep', '2', '--yes']), 0, reason: '$err');
+      expect(fake.deletes, [
+        ['$folder/1.0.0/10/app-release.apk', '$folder/1.0.0/10/release.json'],
+      ]);
+    });
+
+    test('an incomplete delete fails prune, and only warns after a '
+        'publish', () async {
+      pubspec();
+      addBuild('1.0.0', 1);
+      addBuild('1.0.0', 2);
+      addBuild('1.0.0', 3);
+      publish(
+        const ReleaseManifest(semver: '1.0.0', build: 3, url: 'u', sha256: 's'),
+      );
+      fake.deleteReply = '[{"name": "x"}]';
+      expect(await run(['prune', '--keep', '1', '--yes']), 1);
+      expect(err.toString(), contains('Storage deleted 1 of the 2 files'));
+
+      // A proxy answering 200 with HTML after latest.json moved: exit 0, or
+      // CI would run the publish again.
+      fake.deleteReply = '<html>bad gateway</html>';
+      pubspec(
+        'name: shop\nversion: 1.0.0+3\n'
+        'supabase_app_distribution:\n  prune_keep: 2\n',
+      );
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+      expect(fake.manifest('$base/latest.json').build, 4);
+      expect(out.toString(), contains('warning: prune_keep failed'));
     });
 
     test('prune_keep prunes right after latest.json moves', () async {
       pubspec(
         'name: shop\nversion: 1.0.0+3\n'
-        'supabase_app_distribution:\n  prune_keep: 1\n',
+        'supabase_app_distribution:\n  prune_keep: 2\n',
       );
       addBuild('1.0.0', 1);
       addBuild('1.0.0', 2);
@@ -682,9 +757,18 @@ supabase_app_distribution:
       expect(fake.manifest('$base/latest.json').build, 3);
       expect(fake.objects.keys.toSet(), {
         '$base/latest.json',
-        '$base/1.0.0/3/app-release.apk',
-        '$base/1.0.0/3/release.json',
+        for (final b in [2, 3]) ...[
+          '$base/1.0.0/$b/app-release.apk',
+          '$base/1.0.0/$b/release.json',
+        ],
       });
+      // The pointer just written, not a re-read the CDN may serve stale.
+      expect(
+        fake.log.where(
+          (l) => l.endsWith('/latest.json') && l.startsWith('GET'),
+        ),
+        hasLength(1),
+      );
     });
   });
 

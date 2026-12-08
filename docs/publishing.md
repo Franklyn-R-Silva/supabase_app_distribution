@@ -220,17 +220,24 @@ dart run supabase_app_distribution prune --keep 3 --yes      # no question, for 
 
 - It keeps the newest `n` builds by build number, and always the build
   `latest.json` points at, even when a rollback left it older than those.
+  Without a readable `latest.json` (deleted, invalid, or a bucket that is no
+  longer public) it deletes nothing.
 - Every other `<semver>/<build>/` folder goes whole: its APKs and its
   `release.json` in one request. Folders with other names, `latest.json` and
   the folders of other apps are never touched.
 - `--keep 0` is refused. Keep at least 2: a device that read `latest.json`
   just before a publish then downloads the build it was told about.
 - It needs the credentials of a publish, even with `--dry-run`: only
-  publishers may list the bucket.
+  publishers may list the bucket. Without a terminal to ask (CI) it needs
+  `--yes`.
+- Storage's listing compares names without case, so the folders of two apps
+  in one bucket must differ by more than case (`com.acme.Shop` and
+  `com.acme.shop` would mix their newest builds).
 
 To prune on every publish, set `prune_keep: <n>` in `pubspec.yaml`; it is off
-by default. It runs right after `latest.json` moves. If it fails, the release
-is out anyway, so the publish only warns.
+by default, and `n` must be 2 or more, since devices may read the previous
+`latest.json` from the CDN for up to 60 s. It runs right after `latest.json`
+moves. If it fails, the release is out anyway, so the publish only warns.
 
 ## Rolling back
 
