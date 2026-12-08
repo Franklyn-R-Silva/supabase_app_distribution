@@ -219,7 +219,9 @@ one, until production passes it.
 The app reads the channel's `latest.json` with the user's session, and
 downloads the APK through a URL that Storage signs for that user after
 checking the same policies, valid for 60 seconds: long enough to start the
-download, too short to pass around.
+download, too short to pass around. This keeps the channel out of public
+reach, not out of its testers' hands: a tester can still share the APK, or a
+longer-lived link they sign themselves through the API.
 
 The Security Advisor may list `app_distribution_testers` as readable by
 signed-in users (lint 0027, when `pg_graphql` is on). This is expected: each
