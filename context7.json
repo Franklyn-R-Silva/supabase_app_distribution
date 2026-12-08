@@ -6,7 +6,8 @@
   "excludeFolders": ["supabase/test"],
   "excludeFiles": ["CHANGELOG.md"],
   "rules": [
-    "Run supabase/app_distribution.sql once, in the SQL editor or as a migration, before the first publish: it creates the public bucket (downloads_app by default) and lets only the e-mails in app_distribution_publishers write to it.",
+    "Run supabase/app_distribution.sql once per Supabase project, in the SQL editor or as a migration, before the first publish: it creates the public bucket (downloads_app by default) and lets only the user accounts listed in app_distribution_publishers write to it. The table holds user_id, not e-mails: add a publisher after they sign up with insert into public.app_distribution_publishers (user_id) select id from auth.users where email = lower('someone@example.com').",
+    "The SQL serves one bucket per Supabase project. Apps in the same project share it, one folder each, so they must all use the same bucket: name, and every listed publisher can publish every app in it.",
     "Publish from the app's root with dart run supabase_app_distribution. It reads SUPABASE_URL plus either a publisher login (SUPABASE_ANON_KEY, SUPABASE_PUBLISHER_EMAIL, SUPABASE_PUBLISHER_PASSWORD), which respects RLS, or SUPABASE_SERVICE_ROLE_KEY, from .env or the environment.",
     "The publisher builds with flutter build apk --release unless build_command: (with apk_path:) in the supabase_app_distribution: section of pubspec.yaml replaces it. It bumps the build number when it is not above the published one; the semver is edited by hand.",
     "The publisher refuses an APK signed with a different key than the published release, because Android would refuse to install it as an update.",

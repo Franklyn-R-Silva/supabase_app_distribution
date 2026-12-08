@@ -11,13 +11,13 @@
 -- first. The person signs up, then:
 --
 --   insert into public.app_distribution_publishers (user_id)
---   select id from auth.users where email = 'you@example.com';
+--   select id from auth.users where email = lower('you@example.com');
 --
 -- The publisher signs in as that user, so its uploads carry the user's own
 -- token and go through the policies below. Revoking is one delete:
 --
 --   delete from public.app_distribution_publishers
---    where user_id = (select id from auth.users where email = 'you@example.com');
+--    where user_id = (select id from auth.users where email = lower('you@example.com'));
 --
 -- Why not the service_role key: it bypasses RLS on the whole database, so a
 -- copy leaked from someone's .env reads and writes every table and bucket, not

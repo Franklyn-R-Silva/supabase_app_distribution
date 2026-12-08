@@ -207,7 +207,8 @@ declare
   v_rows bigint;
 begin
   insert into public.app_distribution_publishers (user_id)
-  select id from auth.users where email = 'alice@example.com';
+  -- Typed with capitals, as in an e-mail signature: Auth stores it in lower case.
+  select id from auth.users where email = lower('Alice@Example.com');
   get diagnostics v_rows = row_count;
   assert v_rows = 1, 'alice is added';
   insert into public.app_distribution_publishers (user_id)
@@ -335,7 +336,7 @@ $$;
 do $$
 begin
   delete from public.app_distribution_publishers
-   where user_id = (select id from auth.users where email = 'alice@example.com');
+   where user_id = (select id from auth.users where email = lower('Alice@Example.com'));
   perform test.act_as('authenticated', md5('alice')::uuid);
   assert not public.app_distribution_is_publisher(), 'alice is no longer a publisher';
   assert not test.can_upload(), 'she cannot upload';
