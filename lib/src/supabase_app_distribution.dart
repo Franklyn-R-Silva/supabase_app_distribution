@@ -129,12 +129,25 @@ class SupabaseAppDistribution {
       }
       rethrow;
     }
-    if (release == null) return null;
+    if (release == null) {
+      // A required release withdrawn by deleting latest.json must not keep
+      // blocking the app offline.
+      await _quietly(saved.delete);
+      return null;
+    }
 
     // Mirrors the latest manifest: the publisher never lowers
     // minSupportedBuild, so this never loosens a forced update.
     final text = release.encode();
-    await _quietly(() => saved.writeAsString(text));
+    // Only when it changed, not on every resume; and through a copy renamed
+    // over it, so a kill or a full disk mid-write never leaves it empty.
+    if ((await _read(saved))?.encode() != text) {
+      await _quietly(() async {
+        final copy = File('${saved.path}.tmp');
+        await copy.writeAsString(text, flush: true);
+        await copy.rename(saved.path);
+      });
+    }
     // The device's own APK, so the size shown is the one it downloads.
     if (release.build > installed) return _forDevice(release, info);
     // Up to date: the APK of the update just installed, and any download cut
@@ -227,7 +240,8 @@ class SupabaseAppDistribution {
   /// Downloads the APK of [release], checking its size and SHA-256.
   ///
   /// Of a release published per ABI, takes the APK of the first ABI the
-  /// device supports that was published, else the top-level one.
+  /// device supports that was published; when the device supports none of
+  /// them, throws [UpdateFailure.installFailed] before downloading anything.
   ///
   /// [onProgress] gets the bytes received and the total (`0` when unknown).
   /// An APK already downloaded and intact is returned without downloading
@@ -263,12 +277,23 @@ class SupabaseAppDistribution {
     // Named after the release, so the part of another one is never continued.
     final part = File('${apk.path}.${release.sha256}.part');
     final token = '$pid ${Random().nextInt(1 << 32)}';
+    final lock = File('${apk.path}.lock');
+    Timer? heartbeat;
     try {
       await _lock(apk, token, () async {
         final stat = await part.stat();
         if (stat.type != FileSystemEntityType.notFound) {
           onProgress?.call(stat.size, release.sizeBytes);
         }
+      });
+      // Tells the others this download lives while the network stalls; an
+      // isolate stopped mid-download never reaches the finally below.
+      heartbeat = Timer.periodic(lockHeartbeat, (_) {
+        _quietly(() async {
+          if (String.fromCharCodes(await lock.readAsBytes()) == token) {
+            await lock.setLastModified(DateTime.now());
+          }
+        });
       });
       final file = await _download(apk, part, release, onProgress);
       // Lets isDownloaded() answer without hashing the APK again.
@@ -281,18 +306,20 @@ class SupabaseAppDistribution {
         'The download could not be saved. Try again later. (${e.message})',
       );
     } finally {
-      await _unlock(File('${apk.path}.lock'), token);
+      heartbeat?.cancel();
+      await _unlock(lock, token);
     }
   }
 
-  // Longer than a live download stays quiet: the request and every chunk
-  // get [_timeout].
-  static const _staleAfter = Duration(minutes: 3);
+  // Three missed heartbeats: a live download touches its lock even while the
+  // network stalls.
+  static Duration get _staleAfter => lockHeartbeat * 3;
 
   // The lock holds `<pid> <random>`. Its owner is dead once that process is
-  // gone, or once the lock and the parts stay unchanged for [_staleAfter]:
-  // a Stopwatch, which stops while the device sleeps like the owner's timers
-  // do; the wall clock judges only a lock seen for the first time.
+  // gone, or once the lock's heartbeat and the parts stay unchanged for
+  // [_staleAfter] (an isolate stopped in a live process): a Stopwatch, which
+  // stops while the device sleeps like the owner's timers do; the wall clock
+  // judges only a lock seen for the first time.
   static Future<void> _lock(
     File apk,
     String token,
@@ -300,7 +327,7 @@ class SupabaseAppDistribution {
   ) async {
     final lock = File('${apk.path}.lock');
     final quiet = Stopwatch();
-    (String, int)? seen;
+    (String, int, DateTime)? seen;
     while (true) {
       try {
         await lock.create(exclusive: true);
@@ -309,14 +336,14 @@ class SupabaseAppDistribution {
       } on PathExistsException {
         final look = await _look(apk); // null: gone, so try again.
         if (look != null) {
-          final (owner, _, size) = look;
+          final (owner, _, size, beat) = look;
           if (_dead(look, clock: seen == null) ||
-              ((owner, size) == seen && quiet.elapsed >= _staleAfter)) {
+              ((owner, size, beat) == seen && quiet.elapsed >= _staleAfter)) {
             await _unlock(lock, owner);
             continue;
           }
-          if ((owner, size) != seen) {
-            seen = (owner, size);
+          if ((owner, size, beat) != seen) {
+            seen = (owner, size, beat);
             quiet
               ..reset()
               ..start();
@@ -329,14 +356,15 @@ class SupabaseAppDistribution {
   }
 
   // The lock's content, how far from now the latest change to the lock or a
-  // part is (either way: the clock may have been set back), and the parts'
-  // total size; null when the lock is gone.
-  static Future<(String, Duration, int)?> _look(File apk) async {
+  // part is (either way: the clock may have been set back), the parts' total
+  // size, and the lock's heartbeat; null when the lock is gone.
+  static Future<(String, Duration, int, DateTime)?> _look(File apk) async {
     final lock = File('${apk.path}.lock');
     try {
       final owner = String.fromCharCodes(await lock.readAsBytes());
       final now = DateTime.now();
-      var age = now.difference(await lock.lastModified()).abs();
+      final beat = await lock.lastModified();
+      var age = now.difference(beat).abs();
       var size = 0;
       await for (final file in _leftovers(apk)) {
         final stat = await file.stat();
@@ -344,13 +372,16 @@ class SupabaseAppDistribution {
         if (since < age) age = since;
         size += stat.size;
       }
-      return (owner, age, size);
+      return (owner, age, size, beat);
     } on FileSystemException {
       return null;
     }
   }
 
-  static bool _dead((String, Duration, int) look, {bool clock = true}) {
+  static bool _dead(
+    (String, Duration, int, DateTime) look, {
+    bool clock = true,
+  }) {
     final owner = look.$1.split(' ').first;
     return (owner.isNotEmpty &&
             owner != '$pid' &&
@@ -427,21 +458,25 @@ class SupabaseAppDistribution {
         }
         final total =
             received + (response.contentLength ?? release.sizeBytes - received);
-        final sink = part.openWrite(
+        final file = await part.open(
           mode: received > 0 ? FileMode.append : FileMode.write,
         );
         try {
           await for (final chunk in response.stream.timeout(_timeout)) {
-            sink.add(chunk);
+            // Awaited, not an IOSink: that one drops the rest after a full
+            // disk and says so only at close, the whole APK downloaded later.
+            await file.writeFrom(chunk);
             received += chunk.length;
             onProgress?.call(received, total);
           }
         } finally {
-          await sink.close();
+          await file.close();
         }
       }
     } on UpdateException {
       rethrow;
+    } on FileSystemException {
+      rethrow; // download() says the disk, not the network, failed.
     } on Exception catch (e) {
       throw UpdateException(
         UpdateFailure.network,
@@ -645,6 +680,12 @@ class SupabaseAppDistribution {
       await canRequestInstalls() &&
       !await canReopenAfterUpdate();
 }
+
+/// How often a download touches its lock; one left untouched three times as
+/// long is taken over. Package-internal, hidden from the export: tests
+/// shorten it.
+@visibleForTesting
+Duration lockHeartbeat = const Duration(seconds: 15);
 
 /// Where `UpdateGate.askToReopen` keeps its answer; package-internal, hidden
 /// from the export.

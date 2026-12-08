@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -8,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase/supabase.dart';
+import 'package:supabase_app_distribution/src/supabase_app_distribution.dart'
+    show lockHeartbeat;
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 
 const _channel = MethodChannel('supabase_app_distribution');
@@ -308,6 +311,39 @@ void main() {
         );
         // Mirrored as is: the publisher never lowers the floor itself.
         await check(() => http.Response(_release(build: 10).encode(), 200));
+        await expectLater(check(offline), failsOnNetwork());
+      });
+
+      test('a forced update survives a save cut short', () async {
+        await check(
+          () => http.Response(
+            _release(build: 9, minSupportedBuild: 9).encode(),
+            200,
+          ),
+        );
+        // A newer one, whose save a kill or a full disk cuts short.
+        await IOOverrides.runWithIOOverrides(
+          () => check(
+            () => http.Response(
+              _release(build: 10, minSupportedBuild: 10).encode(),
+              200,
+            ),
+          ),
+          _CutShort(noBackup.path),
+        );
+        final (release, _) = await check(offline);
+        expect(release?.build, 9);
+      });
+
+      test('a forced update since withdrawn does not', () async {
+        await check(
+          () => http.Response(
+            _release(build: 9, minSupportedBuild: 9).encode(),
+            200,
+          ),
+        );
+        // Withdrawn by deleting latest.json: nothing is published.
+        await check(() => http.Response('{"error":"not_found"}', 400));
         await expectLater(check(offline), failsOnNetwork());
       });
     });
@@ -685,6 +721,62 @@ void main() {
         expect(files(), apkAndMarker);
       });
 
+      group('with a heartbeat of 1 s', () {
+        setUp(() => lockHeartbeat = const Duration(seconds: 1));
+        tearDown(() => lockHeartbeat = const Duration(seconds: 15));
+
+        test('takes over a lock left by an isolate that stopped', () async {
+          // Back on the required screen, or a background job Android stopped:
+          // the process lives on, and the finally that frees the lock never
+          // ran.
+          lock().writeAsStringSync('$pid 1');
+          final apk = await fetch([]).timeout(const Duration(seconds: 10));
+          expect(apk.readAsBytesSync(), _apkBytes);
+        });
+
+        test('never takes over the lock of a download that stalls', () async {
+          final ranges = <String?>[];
+          final apks = await http.runWithClient(
+            () => Future.wait([
+              SupabaseAppDistribution(supabase).download(_release()),
+              SupabaseAppDistribution(supabase).download(_release()),
+            ]),
+            () => MockClient((request) async {
+              ranges.add(request.headers['range']);
+              // Longer than a lock may stay untouched.
+              await Future<void>.delayed(const Duration(seconds: 5));
+              return http.Response.bytes(_apkBytes, 200);
+            }),
+          );
+          expect(ranges, [null]);
+          for (final apk in apks) {
+            expect(apk.readAsBytesSync(), _apkBytes);
+          }
+        });
+      });
+
+      test(
+        'stops at the first write a full disk refuses',
+        () async {
+          // Every write to /dev/full fails with ENOSPC, as on a full disk.
+          Link(part().path).createSync('/dev/full');
+          final progress = <int>[];
+          await expectLater(
+            fetch([], progress: progress),
+            throwsA(
+              isA<UpdateException>().having(
+                (e) => e.message,
+                'message',
+                contains('could not be saved'),
+              ),
+            ),
+          );
+          // Not the rest of the APK, only to fail at the end.
+          expect(progress, isEmpty);
+        },
+        skip: Platform.isLinux ? false : 'Needs /dev/full.',
+      );
+
       test('leaves alone a lock someone else took over', () async {
         await download(_release(), () {
           lock().writeAsStringSync('someone else');
@@ -796,4 +888,46 @@ void main() {
       );
     });
   });
+}
+
+// Cuts short every write to a file in [dir], as a kill or a full disk does:
+// the file is left empty, and the write fails.
+final class _CutShort extends IOOverrides {
+  _CutShort(this.dir);
+
+  final String dir;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    return path.startsWith('$dir/') ? _CutShortFile(file) : file;
+  }
+}
+
+class _CutShortFile implements File {
+  _CutShortFile(this._file);
+
+  final File _file;
+
+  @override
+  String get path => _file.path;
+
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) =>
+      _file.readAsString(encoding: encoding);
+
+  @override
+  Future<File> writeAsString(
+    String contents, {
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+    bool flush = false,
+  }) async {
+    await _file.writeAsString('');
+    throw FileSystemException('No space left on device', path);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
 }
