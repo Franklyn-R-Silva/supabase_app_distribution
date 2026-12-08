@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With credentials, the publisher reads `latest.json` from the bucket through the authenticated endpoint, so a CDN that keeps the previous copy past `cacheNonce` can no longer lower the build number, the forced-update floor or the signing pin; the public URL is still read, to check that devices can read it (#105).
 - Without aapt2, the publisher also stops on the first release when the APK may not carry the build number (`--apk`, `--no-build`, `--split-per-abi` or a `build_command`), instead of only warning: devices installed from it would skip every build up to its real versionCode (#105).
 - The manifest records the APK's package in an optional `packageName` field, and the next publish to the same folder refuses an APK of another package, such as another flavor's with `folder:` set, which every installed app would fail to install; apps on 0.1.x skip the field (#105).
 - The prune `prune_keep` runs after a publish always keeps the build `latest.json` named before it, which devices may still read from the CDN for 60 s and which, after a rollback, sits below newer folders; `prune --keep 1` is refused, as `prune_keep: 1` already was (#105).

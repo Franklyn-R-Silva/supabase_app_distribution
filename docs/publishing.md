@@ -58,14 +58,17 @@ configuration file are required.
 
 In this order, and each step stops the publish when it fails:
 
-1. Reads `latest.json` of the app's folder through its public URL, the same
-   address the app polls, with a `cacheNonce` query that gets past the CDN's
-   copy of up to 60 s (none yet means this is the first release). The query
-   is documented for the Smart CDN; on the Free plan's CDN the query string
-   is part of the cache key in practice, but this isn't documented.
-2. Signs in and checks the publisher rights (with the secret key, that it
+1. Signs in and checks the publisher rights (with the secret key, that it
    sees the bucket: a publishable key there would not), so a missing grant
    or a wrong key fails before the build, not halfway through the upload.
+2. Reads `latest.json` of the app's folder through its public URL, the same
+   address the app polls, so a bucket the devices cannot read stops here
+   (none yet means this is the first release). Then it reads it again from
+   the bucket, signed in: the CDN may serve the previous copy for up to 60 s,
+   and the build number, the forced-update floor and the signing key must
+   come from the current one. A `--dry-run` without credentials reads only
+   the public URL, with a `cacheNonce` query that gets past the CDN; that
+   query is documented for the Smart CDN only.
 3. Lists the app's build folders, settles the version (see below) and finds
    the release notes.
 4. Writes the new build number to `pubspec.yaml` if it changed, and builds:

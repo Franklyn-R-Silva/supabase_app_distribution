@@ -313,9 +313,9 @@ class Publisher {
 
     final storage = Storage(url, app.bucket, out);
     try {
-      var published = await _published(storage, folder);
-      final semver = local.semver;
       if (auth != null) await _signIn(storage, auth, app.settings);
+      var published = await _published(storage, folder, signedIn: auth != null);
+      final semver = local.semver;
 
       // Every build folder counts, not only the one latest.json names: after
       // a rollback, a deleted latest.json or a publish that stopped after
@@ -717,12 +717,22 @@ class Publisher {
 
   /// The published manifest, or `null` before the first release.
   ///
+  /// Read through the public URL, which fails on a bucket the devices cannot
+  /// read; with [signedIn], the content then comes from the bucket itself.
+  ///
   /// Unlike the scripts this replaces, an unreadable latest.json stops the
   /// publish instead of only warning: it now carries the build number to
   /// raise and the signing key to check.
-  Future<ReleaseManifest?> _published(Storage storage, String folder) async {
+  Future<ReleaseManifest?> _published(
+    Storage storage,
+    String folder, {
+    bool signedIn = false,
+  }) async {
     final path = StorageLayout.latest(folder);
-    final text = await storage.readPublic(path);
+    var text = await storage.readPublic(path);
+    // A CDN may keep the previous one past cacheNonce, and with it the floor
+    // and the signing key a publish a moment ago raised.
+    if (signedIn) text = await storage.readPublic(path, signedIn: true);
     if (text == null) {
       out.writeln(
         'No release in ${storage.bucket}/$folder yet: first publish.',
@@ -789,7 +799,7 @@ class Publisher {
       storage.useServiceRole(settings['SUPABASE_SERVICE_ROLE_KEY']!);
       // A publishable key here passes the gateway, and RLS then hides the
       // bucket: the listing answers [] and only the upload, after the build,
-      // fails. A missing bucket already failed reading latest.json.
+      // fails.
       if (await storage.bucketIsPublic() == null) {
         throw PublishException(
           'SUPABASE_SERVICE_ROLE_KEY cannot see bucket "${storage.bucket}": '

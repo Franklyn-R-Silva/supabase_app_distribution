@@ -30,6 +30,10 @@ class FakeSupabase {
   /// has not caught up yet (a `cacheNonce` query gets past it), or an upload
   /// the server did not keep whole.
   final stale = <String, List<int>>{};
+
+  /// Like [stale], but served to a `cacheNonce` query too: a CDN that keeps
+  /// its copy whatever the query string.
+  final cached = <String, List<int>>{};
   bool publisher = true;
 
   /// Runs once, right after the first signed-in read of its key: another
@@ -109,7 +113,7 @@ class FakeSupabase {
       case 'GET' when path.startsWith(public):
         final key = path.substring(public.length);
         final nonce = r.uri.queryParameters.containsKey('cacheNonce');
-        final data = (nonce ? null : stale[key]) ?? objects[key];
+        final data = cached[key] ?? (nonce ? null : stale[key]) ?? objects[key];
         if (data == null) return reply(400, notFound);
         if (r.headers.value('range') == 'bytes=0-0') {
           res
@@ -778,6 +782,39 @@ supabase_app_distribution:
     pubspec('name: shop\nversion: 1.0.0+9\n');
     expect(await run(['--notes', 'x']), 0, reason: '$err');
     expect(fake.manifest('$base/latest.json').minSupportedBuild, 8);
+  });
+
+  test('signed in, reads latest.json from the bucket: a CDN that ignores '
+      'cacheNonce cannot lower the floor', () async {
+    const base = 'downloads_app/$folder';
+    publish(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 8,
+        url: 'u',
+        sha256: 's',
+        minSupportedBuild: 8,
+      ),
+    );
+    // The release before that --mandatory one, whatever the query.
+    fake.cached['$base/latest.json'] = utf8.encode(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 7,
+        url: 'u',
+        sha256: 's',
+      ).encode(),
+    );
+    pubspec('name: shop\nversion: 1.0.0+8\n');
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    final latest = fake.manifest('$base/latest.json');
+    expect(latest.build, 9);
+    expect(latest.minSupportedBuild, 8);
+    // The public URL is still read: it tells whether devices can.
+    expect(
+      fake.log,
+      contains('GET /storage/v1/object/public/$base/latest.json'),
+    );
   });
 
   test('without latest.json, the newest release.json keeps the signing pin '
@@ -1675,12 +1712,13 @@ supabase_app_distribution:
           '$base/1.0.0/$b/release.json',
         ],
       });
-      // The pointer just written, not a re-read the CDN may serve stale.
+      // Public and signed in before the publish; after it, the pointer just
+      // written, not a re-read the CDN may serve stale.
       expect(
         fake.log.where(
           (l) => l.endsWith('/latest.json') && l.startsWith('GET'),
         ),
-        hasLength(1),
+        hasLength(2),
       );
     });
   });
