@@ -19,6 +19,6 @@ void main() {
 
     final release = await updates.checkForUpdate();
     expect(release?.build, 2);
-    await updates.download(release!);
+    await updates.install(await updates.download(release!));
   });
 }
