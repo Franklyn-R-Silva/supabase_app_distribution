@@ -90,7 +90,7 @@ In the app's root, next to `pubspec.yaml`:
 
 ```sh
 SUPABASE_URL=https://<project-ref>.supabase.co
-SUPABASE_ANON_KEY=...
+SUPABASE_ANON_KEY=sb_publishable_...
 SUPABASE_PUBLISHER_EMAIL=someone@example.com
 SUPABASE_PUBLISHER_PASSWORD=...
 ```
@@ -100,8 +100,13 @@ pass them without one. If the app bundles `.env` as an asset (as
 `flutter_dotenv` does), do not put the password there: it would ship inside
 the APK. Pass it as an environment variable instead.
 
-`SUPABASE_SERVICE_ROLE_KEY` also works, instead of the login. It bypasses RLS
-on the whole database, so the login wins when both are set.
+`SUPABASE_ANON_KEY` takes the project's publishable key (`sb_publishable_...`,
+under Project Settings > API Keys); the legacy `anon` key still works where
+legacy keys are enabled.
+
+`SUPABASE_SERVICE_ROLE_KEY` also works, instead of the login: the secret key
+(`sb_secret_...`), or the legacy `service_role` key where enabled. It bypasses
+RLS on the whole database, so the login wins when both are set.
 
 ### 5. Publish
 

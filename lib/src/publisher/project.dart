@@ -47,14 +47,13 @@ Map<String, String> parseDotEnv(String text) {
     // Split on the first '=' only: JWT keys end in '=' padding.
     final cut = line.indexOf('=');
     if (cut <= 0) continue;
-    var value = line.substring(cut + 1).trim();
+    final value = line.substring(cut + 1).trim();
     // Quotes are optional, but people writing .env by hand often add them.
-    if (value.length >= 2 &&
-        (value[0] == '"' || value[0] == "'") &&
-        value.endsWith(value[0])) {
-      value = value.substring(1, value.length - 1);
-    }
-    values[line.substring(0, cut).trim()] = value;
+    // ` # ...` after a value is a comment, as Docker Compose and
+    // python-dotenv read it.
+    final quoted = RegExp(r'''^(["'])(.*?)\1(\s+#.*)?$''').firstMatch(value);
+    values[line.substring(0, cut).trim()] =
+        quoted?[2] ?? value.replaceFirst(RegExp(r'\s+#.*'), '');
   }
   return values;
 }
@@ -100,13 +99,13 @@ AuthMode chooseAuth(Map<String, String> settings, String dotEnvKeys) {
     'No credentials to publish with.\n'
     'In .env: $dotEnvKeys\n\n'
     'Add a publisher login (preferred, it respects RLS):\n'
-    '  SUPABASE_ANON_KEY=...\n'
+    '  SUPABASE_ANON_KEY=sb_publishable_...\n'
     '  SUPABASE_PUBLISHER_EMAIL=...\n'
     '  SUPABASE_PUBLISHER_PASSWORD=...\n'
     'The user must be in public.app_distribution_publishers '
     '(see `dart run supabase_app_distribution init`).\n\n'
-    'Or the service role key:\n'
-    '  SUPABASE_SERVICE_ROLE_KEY=...',
+    'Or the secret key:\n'
+    '  SUPABASE_SERVICE_ROLE_KEY=sb_secret_...',
   );
 }
 

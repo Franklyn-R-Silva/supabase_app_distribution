@@ -1,23 +1,13 @@
 name: SQL
 
-# Only when the SQL, its tests or this workflow change: the repository is
-# private and Actions minutes count. If `sql` becomes a required check, drop
-# the path filters (a required check that a filter skips never reports, and
-# blocks the PR); see issue #1.
+# On every push to main and every PR, with no path filter: `sql` is a
+# required check, and a required check that a filter skips never reports.
 on:
   push:
     branches: [main]
-    paths:
-      - "supabase/**"
-      - "tool/test_sql.sh"
-      - ".github/workflows/sql.yaml"
   # No branch filter: stacked PRs get checked before they are retargeted to
   # main.
   pull_request:
-    paths:
-      - "supabase/**"
-      - "tool/test_sql.sh"
-      - ".github/workflows/sql.yaml"
 
 # Nothing here writes to the repository.
 permissions:

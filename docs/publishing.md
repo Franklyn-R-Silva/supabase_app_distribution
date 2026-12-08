@@ -19,12 +19,17 @@ configuration file are required.
    ```sh
    SUPABASE_URL=https://<project>.supabase.co
    # Preferred: a publisher login, which RLS limits to the bucket.
-   SUPABASE_ANON_KEY=...
+   SUPABASE_ANON_KEY=sb_publishable_...
    SUPABASE_PUBLISHER_EMAIL=release@example.com
    SUPABASE_PUBLISHER_PASSWORD=...
-   # Or the service role key, which bypasses RLS on the whole database.
-   # SUPABASE_SERVICE_ROLE_KEY=...
+   # Or the secret key, which bypasses RLS on the whole database.
+   # SUPABASE_SERVICE_ROLE_KEY=sb_secret_...
    ```
+
+   The keys are under Project Settings > API Keys: `SUPABASE_ANON_KEY` takes
+   the publishable key and `SUPABASE_SERVICE_ROLE_KEY` the secret key. The
+   legacy `anon` and `service_role` keys still work where legacy keys are
+   enabled.
 
    Keep `.env` out of git, and never list it as a Flutter asset: an asset ships
    inside the APK, and anyone who downloads the app could then publish to your
@@ -38,7 +43,7 @@ configuration file are required.
 
    ```sql
    insert into public.app_distribution_publishers (user_id)
-   select id from auth.users where email = 'release@example.com';
+   select id from auth.users where email = lower('release@example.com');
    ```
 
    Revoking a publisher is one `delete` on the same table. The details are in
@@ -213,7 +218,10 @@ for everyone, publish the fix (or the old code) as a new, higher build.
   storage API). APKs above 6 MB are uploaded in chunks, so only the bucket's
   limit applies to their total size.
 - **HTTP 401/403**: the publisher is not in `app_distribution_publishers`, the
-  migration is not applied, or the service role key belongs to another project.
+  migration is not applied, or the secret key belongs to another project.
+- **Login refused because of the API key** ("Legacy API keys are disabled",
+  "Invalid API key"): set `SUPABASE_ANON_KEY` to the project's publishable key
+  (`sb_publishable_...`).
 - **TLS errors** on a self-hosted instance: install its CA in the system. The
   publisher never turns verification off, since the credentials travel on that
   connection.

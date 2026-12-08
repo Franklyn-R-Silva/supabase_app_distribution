@@ -6,12 +6,14 @@ import 'package:supabase_app_distribution/src/publisher/project.dart';
 
 void main() {
   group('parseDotEnv', () {
-    test('reads KEY=value, quotes, export, and = inside values', () {
+    test('reads KEY=value, quotes, export, comments, and = inside values', () {
       final env = parseDotEnv('''
 # comment
 SUPABASE_URL=https://x.supabase.co
 export SUPABASE_ANON_KEY="abc.def=="
 SUPABASE_PUBLISHER_EMAIL = 'me@example.com'
+SUPABASE_PUBLISHER_PASSWORD="pa#ss" # the CI publisher
+SUPABASE_SERVICE_ROLE_KEY=key # unused
 not a pair
 =novalue
 ''');
@@ -19,6 +21,8 @@ not a pair
         'SUPABASE_URL': 'https://x.supabase.co',
         'SUPABASE_ANON_KEY': 'abc.def==',
         'SUPABASE_PUBLISHER_EMAIL': 'me@example.com',
+        'SUPABASE_PUBLISHER_PASSWORD': 'pa#ss',
+        'SUPABASE_SERVICE_ROLE_KEY': 'key',
       });
     });
 
