@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_app_distribution/src/publisher/storage.dart';
 
@@ -94,5 +96,71 @@ void main() {
         contains('has 9 bytes'),
       );
     });
+  });
+
+  group('explainLoginRefusal', () {
+    test('a refused API key asks for the publishable key', () {
+      for (final body in [
+        '{"message":"Legacy API keys are disabled"}',
+        '{"message":"Invalid API key"}',
+        '{"message":"No API key found in request"}',
+      ]) {
+        expect(
+          explainLoginRefusal(401, body, 'me@example.com'),
+          allOf(
+            contains('SUPABASE_ANON_KEY'),
+            contains('sb_publishable_'),
+            isNot(contains('SUPABASE_PUBLISHER_PASSWORD')),
+          ),
+          reason: body,
+        );
+      }
+    });
+
+    test('wrong credentials still point at the e-mail and password', () {
+      expect(
+        explainLoginRefusal(
+          400,
+          '{"error_code":"invalid_credentials","msg":"Invalid login credentials"}',
+          'me@example.com',
+        ),
+        allOf(
+          contains('SUPABASE_PUBLISHER_PASSWORD'),
+          isNot(contains('sb_publishable_')),
+        ),
+      );
+    });
+  });
+
+  test('useServiceRole sends a secret key on apikey only, a legacy JWT on '
+      'both headers', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final seen = <({String? authorization, String? apikey})>[];
+    server.listen((r) {
+      seen.add((
+        authorization: r.headers.value('authorization'),
+        apikey: r.headers.value('apikey'),
+      ));
+      r.response
+        ..write('{"public":true}')
+        ..close();
+    });
+    for (final key in ['sb_secret_abc', 'eyJhbGciOi.legacy.jwt']) {
+      final storage = Storage(
+        'http://127.0.0.1:${server.port}',
+        'b',
+        StringBuffer(),
+      )..useServiceRole(key);
+      await storage.bucketIsPublic();
+      storage.close();
+    }
+    expect(seen, [
+      (authorization: null, apikey: 'sb_secret_abc'),
+      (
+        authorization: 'Bearer eyJhbGciOi.legacy.jwt',
+        apikey: 'eyJhbGciOi.legacy.jwt',
+      ),
+    ]);
   });
 }
