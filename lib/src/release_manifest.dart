@@ -3,28 +3,33 @@ import 'dart:convert';
 /// Where a release lives in Supabase Storage.
 ///
 /// ```text
-/// downloads_app/<folder>/latest.json               <- the pointer apps read
-/// downloads_app/<folder>/<semver>/release.json     <- history, same content
-/// downloads_app/<folder>/<semver>/app-release.apk
+/// downloads_app/<folder>/latest.json                       <- the pointer apps read
+/// downloads_app/<folder>/<semver>/<build>/release.json     <- history, same content
+/// downloads_app/<folder>/<semver>/<build>/app-release.apk
 /// ```
+///
+/// One folder per build, never overwritten: a new build of the same semver
+/// replacing the APK in place would pair a cached old latest.json with the
+/// new bytes, and devices would reject the download as corrupted.
 ///
 /// `<folder>` defaults to the Android application id, which both sides know
 /// without configuration: the publisher reads it from
 /// `android/app/build.gradle(.kts)`, the app from its own package.
 abstract final class StorageLayout {
-  /// The default public bucket, one folder per app; apps may choose another.
+  /// The default public bucket. A Supabase project has one, whatever its
+  /// name, shared by all its apps: one folder per app.
   static const String defaultBucket = 'downloads_app';
 
   /// The fixed address apps poll, overwritten on every publish.
   static String latest(String folder) => '$folder/latest.json';
 
-  /// The manifest kept next to each version's APK.
-  static String release(String folder, String semver) =>
-      '$folder/$semver/release.json';
+  /// The manifest kept next to each build's APK.
+  static String release(String folder, String semver, int build) =>
+      '$folder/$semver/$build/release.json';
 
-  /// The APK of one version.
-  static String apk(String folder, String semver) =>
-      '$folder/$semver/app-release.apk';
+  /// The APK of one build.
+  static String apk(String folder, String semver, int build) =>
+      '$folder/$semver/$build/app-release.apk';
 }
 
 /// The manifest the publisher writes and the app reads.

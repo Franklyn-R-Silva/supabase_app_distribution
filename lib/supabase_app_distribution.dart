@@ -1,7 +1,10 @@
 /// Ship Android APKs from Supabase Storage.
 ///
 /// Publish with `dart run supabase_app_distribution`; check, download and
-/// install the update from the app.
+/// install the update from the app with [SupabaseAppDistribution] and
+/// [UpdateGate].
 library;
 
 export 'src/release_manifest.dart';
+export 'src/supabase_app_distribution.dart';
+export 'src/update_gate.dart';

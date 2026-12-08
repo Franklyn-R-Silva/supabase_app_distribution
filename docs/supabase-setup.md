@@ -33,7 +33,7 @@ Check it worked:
 
 ```sql
 select id, public, file_size_limit, allowed_mime_types
-  from storage.buckets where id = 'downloads_app';
+  from storage.buckets where id = public.app_distribution_bucket();
 ```
 
 ## Choose the bucket name
@@ -45,9 +45,15 @@ writes it into the SQL it copies. The file names the bucket in one place, the
 literal `'downloads_app'` in `app_distribution_bucket()`, so running the SQL
 by hand with another name means editing that one literal.
 
-Running the SQL again with a new name moves the policies to the new bucket.
-The old bucket is left as it was, readable by URL and writable by no one but
-`service_role`.
+The SQL serves **one bucket per Supabase project**, with one list of
+publishers. Apps that share a project share that bucket, one folder each, so
+give them all the same `bucket:`. Every listed publisher can publish, or
+overwrite, every app in it: add only people you trust with all of them.
+
+Running the SQL again with a new name moves the policies to the new bucket,
+for every app in the project. The old bucket is left as it was, readable by
+URL and writable by no one but `service_role`, so an app still publishing to
+it gets a permission error.
 
 ## Add a publisher
 
@@ -57,25 +63,27 @@ account:
 
 ```sql
 insert into public.app_distribution_publishers (user_id)
-select id from auth.users where email = 'someone@example.com';
+select id from auth.users where email = lower('someone@example.com');
 ```
 
-`INSERT 0 0` means there is no account with that e-mail yet: nothing is
-added. The list holds accounts, not addresses, so an address nobody has signed
-up with cannot be claimed by whoever registers it first, and a user who later
-changes their e-mail to a publisher's old one gains nothing. Deleting the user
-removes them from the list.
+Auth stores e-mails in lower case, hence `lower()`. `INSERT 0 0` means there
+is no account with that e-mail yet: nothing is added. The list holds
+accounts, not addresses, so an address nobody has signed up with cannot be
+claimed by whoever registers it first, and a user who later changes their
+e-mail to a publisher's old one gains nothing. Deleting the user removes them
+from the list.
 
 ## Revoke a publisher
 
 ```sql
 delete from public.app_distribution_publishers
- where user_id = (select id from auth.users where email = 'someone@example.com');
+ where user_id = (select id from auth.users where email = lower('someone@example.com'));
 ```
 
-It takes effect on the next upload: the policies read the table, not a claim
-in the token, so a session that is already open loses access too. If the
-password may have leaked, change it as well.
+`DELETE 0` means nothing was revoked: check the address against the list
+below. It takes effect on the next upload: the policies read the table, not a
+claim in the token, so a session that is already open loses access too. If
+the password may have leaked, change it as well.
 
 To see who can publish:
 
@@ -121,5 +129,5 @@ but that key:
 - leaves no trace of who published: with a publisher account, each object's
   `owner_id` is the user who uploaded it.
 
-With the table, each publisher has their own account, limited to one bucket,
-and losing access is one `delete`.
+With the table, each publisher has their own account, limited to this bucket
+(and so to every app in it), and losing access is one `delete`.

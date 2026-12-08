@@ -19,7 +19,7 @@ problems [privately](SECURITY.md), not in an issue.
 
 ## Your first contribution in 5 minutes
 
-You need Git and **Flutter 3.32 or newer**, the oldest version `pubspec.yaml`
+You need Git and **Flutter 3.44 or newer**, the oldest version `pubspec.yaml`
 supports; any current stable works. The SQL tests also need **Docker**.
 
 ```sh
