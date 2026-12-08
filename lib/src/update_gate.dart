@@ -84,9 +84,9 @@ class UpdateTexts {
   final String reopenLater;
 
   static const _reopenBody =
-      'Updates install by themselves, which closes the app. So that it opens '
-      'again by itself afterwards, pick this app on the next screen and turn '
-      'on "Display over other apps".';
+      'Installing an update closes the app. So that it opens again by itself '
+      'afterwards, pick this app on the next screen and turn on "Display over '
+      'other apps".';
 
   /// Version and size on the compact banner's one line, such as
   /// `1.4.0 (31.1 MB)`; screen readers read [available] instead.

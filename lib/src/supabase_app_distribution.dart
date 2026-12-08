@@ -648,8 +648,8 @@ class SupabaseAppDistribution {
       _isAndroid &&
       (await _channel.invokeMethod<bool>('openInstallSettings') ?? false);
 
-  /// Whether Android lets the app open itself again after a silent update,
-  /// that is, whether it holds "Display over other apps".
+  /// Whether Android lets the app open itself again after an update, that
+  /// is, whether it holds "Display over other apps".
   ///
   /// Always `true` below Android 10, which does not need it. `false` outside
   /// Android, when the app does not declare `SYSTEM_ALERT_WINDOW` in its
