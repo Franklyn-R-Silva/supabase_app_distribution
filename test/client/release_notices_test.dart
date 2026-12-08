@@ -105,6 +105,36 @@ void main() {
     expect(client.removed, [channel]);
   });
 
+  test('a join refused at once is reported, once', () async {
+    final client = _Client();
+    var notices = 0;
+    final errors = <Object>[];
+    final listening = SupabaseAppDistribution(
+      client,
+      folder: 'acme',
+    ).releaseNotices().listen((_) => notices++, onError: errors.add);
+    final channel = client.channels.single;
+
+    channel.status!(
+      RealtimeSubscribeStatus.channelError,
+      Exception('PrivateOnly'),
+    );
+    channel.status!(RealtimeSubscribeStatus.channelError, Exception('again'));
+    await _settle();
+    expect(errors, [
+      isA<Exception>().having((e) => '$e', 'e', contains('PrivateOnly')),
+    ]);
+    expect(notices, 0);
+
+    // Not after a join: the client joins again by itself.
+    channel.status!(RealtimeSubscribeStatus.subscribed, null);
+    channel.status!(RealtimeSubscribeStatus.channelError, Exception('drop'));
+    await _settle();
+    expect(errors, hasLength(1));
+    expect(notices, 1);
+    await listening.cancel();
+  });
+
   test("the default folder is the app's package", () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(

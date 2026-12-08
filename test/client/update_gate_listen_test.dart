@@ -15,21 +15,18 @@ const _min = Duration(seconds: 60);
 const _max = Duration(seconds: 90);
 const _ms = Duration(milliseconds: 1);
 
+Widget _app(FakeDistribution fake, {bool listen = true}) => MaterialApp(
+  builder: (context, child) =>
+      UpdateGate(distribution: fake, listenForReleases: listen, child: child!),
+  home: const Scaffold(body: Text('app')),
+);
+
 Future<void> _pump(
   WidgetTester tester,
   FakeDistribution fake, {
   bool listen = true,
 }) async {
-  await tester.pumpWidget(
-    MaterialApp(
-      builder: (context, child) => UpdateGate(
-        distribution: fake,
-        listenForReleases: listen,
-        child: child!,
-      ),
-      home: const Scaffold(body: Text('app')),
-    ),
-  );
+  await tester.pumpWidget(_app(fake, listen: listen));
   await tester.pump();
 }
 
@@ -70,13 +67,37 @@ void main() {
     await _show(tester);
     expect(fake.notices.hasListener, isTrue);
 
+    // Turned off or disposed, a waiting notice check goes too.
+    fake.notices.add(null);
     await _pump(tester, fake, listen: false);
     expect(fake.notices.hasListener, isFalse);
+    await tester.pump(_max);
+    expect(fake.checks, 2);
     await _pump(tester, fake);
     expect(fake.notices.hasListener, isTrue);
 
+    fake.notices.add(null);
+    await tester.pump();
     await tester.pumpWidget(const SizedBox());
     expect(fake.notices.hasListener, isFalse);
+    await tester.pump(_max);
+    expect(fake.checks, 2);
+  });
+
+  testWidgets('a gate built in the background listens once shown', (
+    tester,
+  ) async {
+    final fake = FakeDistribution(null);
+    _hide(tester);
+    // As the warm-up frame of runApp does, even in the background.
+    await tester.pumpWidget(_app(fake));
+    tester.binding.scheduleForcedFrame();
+    await tester.pump();
+    expect(find.text('app'), findsOneWidget);
+    expect(fake.notices.hasListener, isFalse);
+
+    await _show(tester);
+    expect(fake.notices.hasListener, isTrue);
   });
 
   testWidgets('a notice checks after 60 to 90 s, once for several', (
@@ -110,7 +131,27 @@ void main() {
     expect(fake.checks, 3);
   });
 
-  testWidgets('the background drops a waiting check; the return checks', (
+  testWidgets('a notice outlives a short trip to the background', (
+    tester,
+  ) async {
+    final fake = FakeDistribution(null);
+    await _pump(tester, fake);
+    fake.notices.add(null);
+    await tester.pump(const Duration(seconds: 10));
+    _hide(tester);
+    await tester.pump(const Duration(seconds: 10));
+
+    // The return checks, maybe through the CDN's old copy, and the notice's
+    // check still comes.
+    await _show(tester);
+    expect(fake.checks, 2);
+    await tester.pump(_max - const Duration(seconds: 20) + _ms);
+    expect(fake.checks, 3);
+    await tester.pump(_max * 3);
+    expect(fake.checks, 3);
+  });
+
+  testWidgets('a notice check due in the background is left to the return', (
     tester,
   ) async {
     final fake = FakeDistribution(null);

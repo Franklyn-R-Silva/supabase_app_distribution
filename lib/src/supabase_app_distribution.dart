@@ -748,7 +748,8 @@ class SupabaseAppDistribution {
   /// have been missed. Only [checkForUpdate] says whether a release is out.
   ///
   /// Never emits outside Android. A project that allows only private
-  /// channels refuses the join, and nothing comes.
+  /// channels refuses the join: the stream reports the first failure before
+  /// a join as an error, and no notice comes.
   Stream<void> releaseNotices() {
     RealtimeChannel? channel;
     late final StreamController<void> notices;
@@ -763,17 +764,26 @@ class SupabaseAppDistribution {
           return;
         }
         if (!notices.hasListener) return; // Cancelled meanwhile.
+        var joined = false;
         var missed = false;
         channel = client.channel(StorageLayout.releaseTopic(app))
           ..onBroadcast(
             event: StorageLayout.releaseEvent,
             callback: (_) => notices.add(null),
           )
-          ..subscribe((status, _) {
+          ..subscribe((status, error) {
             if (status == RealtimeSubscribeStatus.subscribed) {
               if (missed) notices.add(null);
+              joined = true;
               missed = false;
             } else if (status != RealtimeSubscribeStatus.closed) {
+              // A join refused at once, such as PrivateOnly, would leave the
+              // stream silent: report the first failure.
+              if (!joined &&
+                  !missed &&
+                  status == RealtimeSubscribeStatus.channelError) {
+                notices.addError(error ?? status);
+              }
               // An error or a timeout: the client joins again by itself.
               missed = true;
             }

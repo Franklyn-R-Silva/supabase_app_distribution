@@ -344,6 +344,8 @@ class _UpdateGateState extends State<UpdateGate> {
     super.didUpdateWidget(oldWidget);
     if (widget.checkEvery != oldWidget.checkEvery) _schedule();
     if (widget.listenForReleases != oldWidget.listenForReleases) {
+      _noticeCheck?.cancel();
+      _noticeCheck = null;
       _unlisten();
       _listen();
     }
@@ -352,6 +354,7 @@ class _UpdateGateState extends State<UpdateGate> {
   @override
   void dispose() {
     _timer?.cancel();
+    _noticeCheck?.cancel();
     _unlisten();
     _lifecycle.dispose();
     super.dispose();
@@ -367,30 +370,30 @@ class _UpdateGateState extends State<UpdateGate> {
     _timer?.cancel();
     final every = mounted ? widget.checkEvery : null;
     // A check that ends in the background must not start the timer there.
+    _timer = every == null || _hidden ? null : Timer(every, _check);
+  }
+
+  bool get _hidden {
     final state = WidgetsBinding.instance.lifecycleState;
-    final hidden =
-        state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
-    _timer = every == null || hidden ? null : Timer(every, _check);
+    return state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused;
   }
 
   // Only in the foreground: a hidden app holds no Realtime connection, so the
-  // plan's quota counts only the devices in use.
+  // plan's quota counts only the devices in use. Hidden also covers a gate
+  // built by the warm-up frame of an app sent to the background meanwhile.
   void _listen() {
-    final state = WidgetsBinding.instance.lifecycleState;
-    if (!widget.listenForReleases ||
-        _notices != null ||
-        state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.paused) {
-      return;
-    }
+    if (!widget.listenForReleases || _notices != null || _hidden) return;
     _notices = widget.distribution.releaseNotices().listen(
       // 60 s for the CDN to serve the new latest.json, then up to 30 s at
-      // random; a notice during the wait joins it.
+      // random; a notice during the wait joins it. The wait outlives a trip
+      // to the background: a return within it may still read the old file.
       (_) => _noticeCheck ??= Timer(
         Duration(milliseconds: 60000 + Random().nextInt(30001)),
         () {
           _noticeCheck = null;
-          _check();
+          // In the background, the return checks, past the CDN's 60 s.
+          if (!_hidden) _check();
         },
       ),
       // The start, the return and checkEvery still check.
@@ -400,8 +403,6 @@ class _UpdateGateState extends State<UpdateGate> {
   }
 
   void _unlisten() {
-    _noticeCheck?.cancel();
-    _noticeCheck = null;
     _notices?.cancel();
     _notices = null;
   }

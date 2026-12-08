@@ -90,24 +90,29 @@ builder: (context, child) => UpdateGate(
 - **When it checks.** After a notice the app waits 60 s, the time the Storage
   CDN may still serve the previous `latest.json`, then up to 30 s more at
   random, so the fleet does not check in the same second. Notices during the
-  wait start one check. After rejoining the channel following a lost
-  connection it checks the same way, since a notice may have been missed.
+  wait start one check, and the wait outlives a trip to the background: a
+  return within it checks at once, and again when it ends. After rejoining
+  the channel following a lost connection it checks the same way, since a
+  notice may have been missed.
 - **The notice carries nothing.** Anyone with the project's publishable key
   can send to a public channel, so a fake notice can only make the apps read
   `latest.json` once more. `latest.json` stays the only source of truth.
 - **Only in the foreground.** The gate subscribes at start and on each
   return to the foreground, and leaves the channel when the app goes to the
-  background or the gate is disposed, so only the devices in use hold a
-  Realtime connection. It is the client's own WebSocket, shared with the
-  app's other channels.
+  background or the gate is disposed. The client's WebSocket, shared with the
+  app's other channels, closes shortly after its last channel is left (about
+  50 s with `realtime_client` 2.13), so the devices in use hold most of the
+  connections.
 - **The quota.** Realtime caps the concurrent connections of a project: 200
-  on the Free plan and 500 on Pro, counting the app's own Realtime use. With
+  on the Free plan and 500 on Pro (up to 10,000 on Pro without the spend
+  cap, billed past 500), counting the app's own Realtime use. With
   more devices in the foreground at once, use `checkEvery` instead. Messages
   are no concern: a publish counts one per device listening, against 2
   million a month on Free.
 - **Private-only projects.** The topic is a public channel. A project with
   "Allow public access" turned off in its Realtime settings refuses the join
-  (`PrivateOnly`), so no notice arrives: use `checkEvery` there.
+  (`PrivateOnly`), so no notice arrives: turn `listenForReleases` off and
+  use `checkEvery` there. The gate logs the refusal.
 - Outside Android it subscribes to nothing.
 
 Which one: `checkEvery` costs one small GET per device per interval, with no
