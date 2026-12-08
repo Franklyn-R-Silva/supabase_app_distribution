@@ -604,6 +604,13 @@ supabase_app_distribution:
     pubspec('name: shop\nversion: 1.4.0+13\n');
     expect(await run(['--dry-run', '--notes', 'x']), 0, reason: '$err');
     expect(out.toString(), contains('version to 1.4.0+14'));
+    // Signed in, and still uploads nothing.
+    expect(
+      fake.log.where(
+        (l) => l.startsWith('POST /storage/v1/object/downloads_app/'),
+      ),
+      isEmpty,
+    );
     expect(await run(['--notes', 'x']), 0, reason: '$err');
     expect(fake.manifest('$base/latest.json').build, 14);
     expect(fake.objects['$base/1.4.0/13/app-release.apk'], [1]);
@@ -681,23 +688,22 @@ supabase_app_distribution:
     expect(await run(['--notes', 'x'], apksigner: false), 0, reason: '$err');
     expect(out.toString(), contains('The signing key is not recorded'));
 
-    // Pinned by the published release, or by pubspec.yaml.
-    publish(
-      const ReleaseManifest(
-        semver: '1.0.0',
-        build: 3,
-        url: 'u',
-        sha256: 's',
-        signingCertSha256: keyA,
-      ),
-    );
-    final before = fake.objects[latest];
-    for (final text in [
-      'name: shop\nversion: 1.0.0+4\n',
-      'name: shop\nversion: 1.0.0+4\n'
-          'supabase_app_distribution:\n  signing_sha256: $keyA\n',
+    // Pinned by the published release, or only by pubspec.yaml.
+    for (final (published, config) in [
+      (keyA, ''),
+      (null, 'supabase_app_distribution:\n  signing_sha256: $keyA\n'),
     ]) {
-      pubspec(text);
+      publish(
+        ReleaseManifest(
+          semver: '1.0.0',
+          build: 3,
+          url: 'u',
+          sha256: 's',
+          signingCertSha256: published,
+        ),
+      );
+      final before = fake.objects[latest];
+      pubspec('name: shop\nversion: 1.0.0+4\n$config');
       expect(await run(['--notes', 'x'], apksigner: false), 1);
       expect(fake.objects[latest], before);
     }
