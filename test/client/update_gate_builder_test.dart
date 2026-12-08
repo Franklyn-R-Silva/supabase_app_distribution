@@ -78,6 +78,8 @@ void main() {
     expect(_shown!.downloaded, isTrue);
 
     _shown!.update();
+    // It first makes sure the APK is still the one downloaded.
+    await tester.pump();
     await tester.pump();
     expect(find.text('banner installing'), findsOneWidget);
   });
