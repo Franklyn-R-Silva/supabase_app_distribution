@@ -14,12 +14,17 @@ typedef CommandRunner = Future<int> Function(String commandLine);
 /// Where `flutter build apk --release` leaves the APK.
 const String defaultApkPath = 'build/app/outputs/flutter-apk/app-release.apk';
 
+// What `--split-per-abi` builds; the first is also the top-level APK, the one
+// apps without per-ABI support download.
+const _abis = ['arm64-v8a', 'armeabi-v7a', 'x86_64'];
+
 const _flags = {
   '--dry-run',
   '--no-build',
   '--mandatory',
   '--allow-new-signing-key',
   '--yes',
+  '--split-per-abi',
   '--help',
 };
 const _options = {'--apk', '--notes', '--min-build', '--bucket', '--keep'};
@@ -50,6 +55,8 @@ Options:
   --bucket <name>          Storage bucket (default: downloads_app).
   --allow-new-signing-key  Publish an APK signed with another key: every
                            installed app has to be reinstalled by hand.
+  --split-per-abi          Build and publish one APK per ABI; each device
+                           downloads only its own.
   --keep <n>               prune: how many of the newest builds stay (1 or
                            more).
   --yes                    prune: delete without asking.
@@ -69,6 +76,7 @@ Optional, in pubspec.yaml:
     build_command: flutter build apk --release
     apk_path: build/app/outputs/flutter-apk/app-release.apk
     prune_keep: 5               # prune after every publish (default: off)
+    split_per_abi: true         # as --split-per-abi
 
 Docs: https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md
 ''';
@@ -221,6 +229,17 @@ class Publisher {
     final dryRun = flags.contains('--dry-run');
     final building = !flags.contains('--no-build') && options['--apk'] == null;
     final app = _loadApp(options);
+    final split =
+        flags.contains('--split-per-abi') ||
+        app.config['split_per_abi'] == 'true';
+    if (split && (options['--apk'] ?? app.config['apk_path']) != null) {
+      throw const PublishException(
+        '--apk and apk_path name one APK, and --split-per-abi (or '
+        'split_per_abi in pubspec.yaml) reads one per ABI from\n'
+        'build/app/outputs/flutter-apk/app-<abi>-release.apk: drop one of '
+        'them.',
+      );
+    }
     final folder = app.config['folder'] ?? _applicationId();
     _checkName(folder, 'folder', allowSlash: true);
     final url = _url(app.settings, app.dotEnvKeys);
@@ -289,12 +308,32 @@ class Publisher {
 
       if (auth != null) await _signIn(storage, auth, app.settings);
 
-      final apkPath =
-          options['--apk'] ?? app.config['apk_path'] ?? defaultApkPath;
-      final apk = File(File(apkPath).isAbsolute ? apkPath : '$root/$apkPath');
+      // By ABI; the single APK has none.
+      final Map<String?, String> apkPaths = split
+          ? {
+              // shortcut: Flutter's default names only, so a flavor's split
+              // build (app-<abi>-<flavor>-release.apk) is not found; derive
+              // them from apk_path once a flavor needs it.
+              for (final abi in _abis)
+                abi: defaultApkPath.replaceFirst(
+                  'app-release.apk',
+                  'app-$abi-release.apk',
+                ),
+            }
+          : {
+              null:
+                  options['--apk'] ?? app.config['apk_path'] ?? defaultApkPath,
+            };
       if (building) {
         final command = app.config['build_command'];
-        final shown = command ?? 'flutter build apk --release';
+        // Without the -P flag Flutter adds 1000 x the ABI code to the
+        // versionCode, and the app would compare 2042 with build 42.
+        final shown =
+            command ??
+            (split
+                ? 'flutter build apk --release --split-per-abi '
+                      '-Pforce-version-code-ignoring-abi=true'
+                : 'flutter build apk --release');
         if (dryRun) {
           if (buildNumber != local.build) {
             out.writeln(
@@ -310,6 +349,14 @@ class Publisher {
             );
             out.writeln('pubspec.yaml: version set to $semver+$buildNumber.');
           }
+          // Flutter never cleans its output folder: an ABI this build leaves
+          // out would otherwise be published from an older build.
+          if (split) {
+            for (final path in apkPaths.values) {
+              final old = File('$root/$path');
+              if (old.existsSync()) old.deleteSync();
+            }
+          }
           out.writeln('\$ $shown');
           final code = await _run(shown);
           if (code != 0) {
@@ -321,58 +368,102 @@ class Publisher {
           if (auth != null) await _signIn(storage, auth, app.settings);
         }
       }
-      if (!apk.existsSync()) {
+      final apks =
+          <
+            ({
+              String? abi,
+              String path,
+              File file,
+              String object,
+              String? cert,
+              int size,
+              String sha256,
+            })
+          >[];
+      for (final MapEntry(key: abi, value: apkPath) in apkPaths.entries) {
+        final apk = File(File(apkPath).isAbsolute ? apkPath : '$root/$apkPath');
+        if (!apk.existsSync()) {
+          // A build may leave out ABIs (--target-platform), but never the
+          // top-level one.
+          if (abi != null && abi != _abis.first) continue;
+          if (dryRun && building) {
+            out.writeln(
+              'No APK at $apkPath yet: nothing more to check without '
+              'building.\n--dry-run: nothing was built, edited or uploaded.',
+            );
+            return;
+          }
+          throw PublishException(_missingApk(apk, apkPath, built: building));
+        }
         if (dryRun && building) {
           out.writeln(
-            'No APK at $apkPath yet: nothing more to check without building.\n'
-            '--dry-run: nothing was built, edited or uploaded.',
+            'Checking the APK already at $apkPath; a real run builds a new one.',
           );
-          return;
         }
-        throw PublishException(_missingApk(apk, apkPath, built: building));
+
+        await _checkApk(
+          apk,
+          // The APK on disk predates the build a real run would make.
+          build: dryRun && building ? null : buildNumber,
+          folder: folder,
+          folderFromGradle: app.config['folder'] == null,
+          published: published != null,
+        );
+        apks.add((
+          abi: abi,
+          path: apkPath,
+          file: apk,
+          object: StorageLayout.apk(folder, semver, buildNumber, abi: abi),
+          // Before any upload: an APK signed with the wrong key has no remote
+          // fix.
+          cert: await _checkSigning(
+            apk,
+            app.config['signing_sha256'],
+            published,
+            allowNewKey: flags.contains('--allow-new-signing-key'),
+          ),
+          size: apk.lengthSync(),
+          sha256: '${await sha256.bind(apk.openRead()).first}',
+        ));
       }
-      if (dryRun && building) {
-        out.writeln(
-          'Checking the APK already at $apkPath; a real run builds a new one.',
+      // Each device installs its own APK over the same app: one key for all.
+      if (apks.map((a) => a.cert).toSet().length > 1) {
+        throw PublishException(
+          'The APKs are signed with different keys:\n'
+          '${apks.map((a) => '  ${a.abi}: ${a.cert}').join('\n')}\n'
+          'Build them all with the release keystore.',
         );
       }
 
-      await _checkApk(
-        apk,
-        // The APK on disk predates the build a real run would make.
-        build: dryRun && building ? null : buildNumber,
-        folder: folder,
-        folderFromGradle: app.config['folder'] == null,
-        published: published != null,
-      );
-      // Before any upload: an APK signed with the wrong key has no remote fix.
-      final cert = await _checkSigning(
-        apk,
-        app.config['signing_sha256'],
-        published,
-        allowNewKey: flags.contains('--allow-new-signing-key'),
-      );
-
-      final size = apk.lengthSync();
-      final digest = await sha256.bind(apk.openRead()).first;
-      final apkObject = StorageLayout.apk(folder, semver, buildNumber);
+      final top = apks.first;
       final manifest = ReleaseManifest(
         semver: semver,
         build: buildNumber,
-        url: storage.publicUrl(apkObject),
-        sha256: '$digest',
-        sizeBytes: size,
+        url: storage.publicUrl(top.object),
+        sha256: top.sha256,
+        sizeBytes: top.size,
         publishedAt: DateTime.now(),
         notes: notes,
         minSupportedBuild: minSupported,
-        signingCertSha256: cert,
+        signingCertSha256: top.cert,
+        apks: {
+          for (final a in apks)
+            ?a.abi: (
+              url: storage.publicUrl(a.object),
+              sha256: a.sha256,
+              sizeBytes: a.size,
+            ),
+        },
       );
       final json = manifest.encode();
+      out.writeln('version  ${manifest.version}');
+      for (final a in apks) {
+        out
+          ..writeln('apk      ${a.path} (${_mb(a.size)} MB)')
+          ..writeln('sha256   ${a.sha256}')
+          ..writeln('target   ${app.bucket}/${a.object}');
+      }
       out
-        ..writeln('version  ${manifest.version}')
-        ..writeln('apk      $apkPath (${_mb(size)} MB)')
-        ..writeln('sha256   ${manifest.sha256}')
-        ..writeln('target   ${app.bucket}/$apkObject')
         ..writeln(
           '${StorageLayout.release(folder, semver, buildNumber)} and '
           '${StorageLayout.latest(folder)}:',
@@ -388,11 +479,13 @@ class Publisher {
         return;
       }
 
-      await storage.uploadApk(apkObject, apk);
-      // Before both manifests: release.json without its APK is junk, and
-      // latest.json without it sends every device to a missing file.
-      await storage.verifyApk(apkObject, size);
-      out.writeln('APK confirmed at its public URL.');
+      for (final a in apks) {
+        await storage.uploadApk(a.object, a.file);
+        // Before both manifests: release.json without its APK is junk, and
+        // latest.json without it sends every device to a missing file.
+        await storage.verifyApk(a.object, a.size);
+        out.writeln('APK confirmed at its public URL.');
+      }
       await storage.uploadText(
         StorageLayout.release(folder, semver, buildNumber),
         json,
@@ -482,14 +575,19 @@ class Publisher {
         );
       }
       final size = published.sizeBytes;
-      // shortcut: the top-level APK only; per-ABI links come with #56.
       out
         ..writeln('size     ${size > 0 ? '${_mb(size)} MB' : 'not stated'}')
-        ..writeln('link     ${published.url}')
-        ..writeln(
-          'The link is to this build, not to the latest one: once installed, '
-          'the\napp updates itself.',
-        );
+        ..writeln('link     ${published.url}');
+      // Split per ABI: the link above is arm64-v8a, which a 32-bit-only
+      // device cannot install.
+      for (final MapEntry(key: abi, value: apk) in published.apks.entries) {
+        if (apk.url == published.url) continue;
+        out.writeln('         $abi: ${apk.url} (${_mb(apk.sizeBytes)} MB)');
+      }
+      out.writeln(
+        'The link is to this build, not to the latest one: once installed, '
+        'the\napp updates itself.',
+      );
     } finally {
       storage.close();
     }
@@ -565,7 +663,7 @@ class Publisher {
       folder: folder,
       folderFromGradle: folderFromGradle,
     );
-    if (problem != null) throw PublishException(problem);
+    if (problem != null) throw PublishException('${apk.path}:\n$problem');
     out.writeln('APK ${badging.package}, versionCode ${badging.versionCode}.');
   }
 
@@ -718,12 +816,18 @@ class Publisher {
       }
       final name = pointer.split('/').last;
       pinned['${manifest.semver}/${manifest.build}'] = name;
-      // And the folder its URL names, should a hand edit make the two differ.
+      // And the folders its URLs name, per-ABI APKs included, should a hand
+      // edit make them differ.
       final base = storage.publicUrl('$folder/');
-      final parts = manifest.url.startsWith(base)
-          ? manifest.url.substring(base.length).split('/')
-          : const <String>[];
-      if (parts.length > 2) pinned['${parts[0]}/${parts[1]}'] = name;
+      for (final url in [
+        manifest.url,
+        for (final apk in manifest.apks.values) apk.url,
+      ]) {
+        final parts = url.startsWith(base)
+            ? url.substring(base.length).split('/')
+            : const <String>[];
+        if (parts.length > 2) pinned['${parts[0]}/${parts[1]}'] = name;
+      }
     }
 
     final semverName = RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$');

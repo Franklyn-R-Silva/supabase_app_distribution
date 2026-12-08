@@ -24,6 +24,39 @@ void main() {
     expect(back.version, '1.4.0+12');
   });
 
+  test('round-trips the APK of each ABI, and omits the map without', () {
+    final split = ReleaseManifest.fromJson({
+      ...manifest.toJson(),
+      'apks': {
+        'arm64-v8a': {'url': 'a64', 'sha256': 'AA', 'sizeBytes': 40},
+        'armeabi-v7a': {'url': 'a32', 'sha256': 'bb', 'sizeBytes': '30'},
+      },
+    });
+    expect(split.apks, {
+      'arm64-v8a': (url: 'a64', sha256: 'aa', sizeBytes: 40),
+      'armeabi-v7a': (url: 'a32', sha256: 'bb', sizeBytes: 30),
+    });
+    expect(ReleaseManifest.decode(split.encode()).toJson(), split.toJson());
+    expect(manifest.toJson(), isNot(contains('apks')));
+  });
+
+  test('drops an ABI entry it cannot use instead of the release', () {
+    final m = ReleaseManifest.fromJson({
+      ...manifest.toJson(),
+      'apks': {
+        'arm64-v8a': {'url': 'a64', 'sha256': ' '},
+        'x86_64': 'x',
+        'armeabi-v7a': {'url': 'a32', 'sha256': 'bb'},
+      },
+    });
+    expect(m.apks.keys, ['armeabi-v7a']);
+    expect(m.apks['armeabi-v7a']!.sizeBytes, 0);
+    expect(
+      ReleaseManifest.fromJson({...manifest.toJson(), 'apks': []}).apks,
+      isEmpty,
+    );
+  });
+
   test('accepts a build typed as text by a hand edit', () {
     final m = ReleaseManifest.fromJson({
       'semver': '1.0.0',
@@ -36,6 +69,7 @@ void main() {
     expect(m.minSupportedBuild, isNull);
     expect(m.isRequiredFor(1), isFalse);
     expect(m.publishedAt, isNull);
+    expect(m.apks, isEmpty); // A manifest from before per-ABI APKs.
   });
 
   test('rejects missing, blank and non-integer required fields', () {
@@ -80,5 +114,9 @@ void main() {
     expect(StorageLayout.latest('com.acme.app'), 'com.acme.app/latest.json');
     expect(StorageLayout.release('a', '1.0.0', 7), 'a/1.0.0/7/release.json');
     expect(StorageLayout.apk('a', '1.0.0', 7), 'a/1.0.0/7/app-release.apk');
+    expect(
+      StorageLayout.apk('a', '1.0.0', 7, abi: 'arm64-v8a'),
+      'a/1.0.0/7/app-arm64-v8a-release.apk',
+    );
   });
 }

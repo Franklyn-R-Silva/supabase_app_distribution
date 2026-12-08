@@ -224,8 +224,10 @@ String? explainApkMismatch({
         '(with a forced update, the blocking screen would never clear).\n'
         'Either the APK is stale (--apk or --no-build on an older build, or '
         'an apk_path\nthe build_command did not rebuild, such as another '
-        'flavor), or the build_command\nsets its own --build-number. Build it '
-        'so it carries +$build from pubspec.yaml.';
+        'flavor), or the build_command\nsets its own --build-number, or splits '
+        'per ABI without -Pforce-version-code-ignoring-abi=true\n(Flutter then '
+        'adds 1000 x the ABI code). Build it so it carries +$build from '
+        'pubspec.yaml.';
   }
   if (folderFromGradle && badging.package != folder) {
     return 'The APK is ${badging.package}, but the applicationId in '

@@ -241,6 +241,15 @@ background isolate, don't collide: the second one waits for the first,
 reporting its progress, then returns the same APK. A download whose app was
 killed is taken over at once on the next try.
 
+A release published with `--split-per-abi` has one APK per ABI. `download`
+takes the first ABI of the device's `Build.SUPPORTED_ABIS`, its order of
+preference, that the manifest lists under `apks`: a 64-bit phone gets
+`arm64-v8a`, a 32-bit one `armeabi-v7a`, and a 64-bit-only phone, which does
+not list `armeabi-v7a`, never gets a 32-bit APK. When the device supports none
+of them, `download` fails with `installFailed` before downloading anything:
+the top-level APK (`arm64-v8a`) would not install either. `checkForUpdate`
+already returns the device's `url` and `sizeBytes`.
+
 `install` may never return: a silent update ends the process. Otherwise it
 returns as soon as Android shows its confirmation. What happens after that
 (the user cancels, or Android fails and says why on its own screen) is not
@@ -255,7 +264,7 @@ Failures are `UpdateException`s; `failure` says who can fix them:
 | `apkUnavailable` | The manifest points at an APK the server refuses (4xx) | Publish again |
 | `corrupted` | The download does not match the manifest | Try again |
 | `signatureMismatch` | The APK is signed with another key | Uninstall and install by hand |
-| `installFailed` | Android refused it before asking the user (storage, …) | See the message |
+| `installFailed` | Android refused it before asking the user (storage, …), or the release has no APK for the device's processor | See the message |
 
 `signatureMismatch` and `installFailed` come from a silent update or a
 session Android refused up front; after a confirmation, Android reports the

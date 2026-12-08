@@ -206,6 +206,7 @@ Studio.
 <bucket>/<folder>/latest.json                       <- the pointer apps read
 <bucket>/<folder>/<semver>/<build>/release.json     <- history, same content
 <bucket>/<folder>/<semver>/<build>/app-release.apk
+<bucket>/<folder>/<semver>/<build>/app-<abi>-release.apk   <- with --split-per-abi
 ```
 
 ```json
@@ -231,6 +232,10 @@ Studio.
   optional.
 - `signingCertSha256` lets the next publish refuse an APK signed with another
   key.
+- `apks` (optional, written by `--split-per-abi`) has the `url`, `sha256` and
+  `sizeBytes` of each ABI's APK, and apps that know it prefer it over the
+  top-level fields, which are the `arm64-v8a` APK's. A hand edit changes or
+  removes it together with them.
 
 Each build has its own folder, so nothing published is ever overwritten,
 not even by a new build of the same semver. Only `semver`, `build`, `url` and
@@ -253,7 +258,7 @@ Supabase Studio is read leniently: `"12"` is accepted as build 12.
 - **Not for apps from Google Play.** Play's policy forbids an app it
   distributes from updating itself any other way.
 - **File size.** The project's upload limit applies: 50 MB on the Free plan,
-  more on paid plans.
+  more on paid plans. `--split-per-abi` publishes one smaller APK per ABI.
 
 ## Documentation
 
