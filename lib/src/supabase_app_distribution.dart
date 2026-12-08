@@ -62,11 +62,16 @@ class SupabaseAppDistribution {
   /// [folder] defaults to the app's application id, the publisher's default
   /// too; pass the same [bucket] and [folder] the publisher used when they
   /// differ, for example per flavor.
+  ///
+  /// With a [channel], such as `'beta'`, the app also reads that release
+  /// channel's pointer and takes the higher build of the two (see
+  /// [checkForUpdate]).
   SupabaseAppDistribution(
     this.client, {
     this.bucket = StorageLayout.defaultBucket,
     this.folder,
     this.reportCheckIns = false,
+    this.channel,
   });
 
   /// The Supabase project the releases are published to.
@@ -91,6 +96,11 @@ class SupabaseAppDistribution {
   /// every error is ignored, so it never slows or breaks an update. See
   /// "Fleet view" in docs/in-app-updates.md.
   final bool reportCheckIns;
+
+  /// The release channel this app follows besides production
+  /// (`<folder>/channels/<channel>/latest.json`), or `null` for production
+  /// only. Which users get which channel is up to the app.
+  final String? channel;
 
   static const _channel = MethodChannel('supabase_app_distribution');
 
@@ -120,9 +130,16 @@ class SupabaseAppDistribution {
   /// ([ReleaseManifest.isInRollout], by a random id the app keeps in its
   /// private files).
   ///
-  /// When the check fails but the last manifest read is required for the
-  /// installed build ([ReleaseManifest.isRequiredFor]), that one is returned
-  /// instead, so a forced update holds offline too.
+  /// With a [channel], its release is offered instead of `latest.json`'s
+  /// when its build is higher, so a tester never falls behind production;
+  /// it is then required when either one is ([ReleaseManifest.minSupportedBuild]
+  /// is the higher of the two). A channel that is missing or cannot be read
+  /// falls back to production.
+  ///
+  /// When the check fails but the last manifest read (of `latest.json` or
+  /// the channel, never `candidate.json`) is required for the installed
+  /// build ([ReleaseManifest.isRequiredFor]), that one is returned instead,
+  /// so a forced update holds offline too.
   ///
   /// A release this device can never install, one whose
   /// [ReleaseManifest.minSdk] is above its Android version or one published
@@ -152,9 +169,13 @@ class SupabaseAppDistribution {
     final pending = _latest(info, StorageLayout.candidate)
         .timeout(const Duration(seconds: 10))
         .then<ReleaseManifest?>((m) => m, onError: (_) => null);
-    final ReleaseManifest? release;
+    // The same for the channel: whatever fails there, production stands.
+    final onChannel = _channelRelease(info)
+        .timeout(const Duration(seconds: 10))
+        .then<ReleaseManifest?>((m) => m, onError: (_) => null);
+    final ReleaseManifest? production;
     try {
-      release = await latest;
+      production = await latest;
     } on UpdateException {
       final last = await _read(saved);
       if (last != null &&
@@ -164,13 +185,20 @@ class SupabaseAppDistribution {
       }
       rethrow;
     }
+    // A channel release this device cannot install leaves production's.
+    final tested = await onChannel;
+    final release = _above(
+      production,
+      tested != null && _installable(tested, info) ? tested : null,
+    );
     if (release == null) {
       // A required release withdrawn by deleting latest.json must not keep
       // blocking the app offline.
       await _quietly(saved.delete);
     } else {
-      // Mirrors the latest manifest, never the candidate: the publisher never
-      // lowers minSupportedBuild, so this never loosens a forced update.
+      // Mirrors latest.json (or the channel above it), never the candidate:
+      // the publisher never lowers minSupportedBuild, and a channel takes
+      // production's when higher, so this never loosens a forced update.
       final text = release.encode();
       // Only when it changed, not on every resume; and through a copy renamed
       // over it, so a kill or a full disk mid-write never leaves it empty.
@@ -257,6 +285,31 @@ class SupabaseAppDistribution {
       rethrow;
     }
   }();
+
+  // The release of [channel], `null` without one or while nothing is
+  // published to it. Throws as [_latest] does.
+  Future<ReleaseManifest?> _channelRelease(Map<String, Object?> info) async {
+    final name = channel;
+    if (name == null) return null;
+    return _latest(info, (folder) => StorageLayout.channel(folder, name));
+  }
+
+  // [channel] when its build is above [production], with the higher
+  // minSupportedBuild of the two: a channel never skips production's forced
+  // update. Else [production].
+  static ReleaseManifest? _above(
+    ReleaseManifest? production,
+    ReleaseManifest? channel,
+  ) {
+    if (channel == null || channel.build <= (production?.build ?? 0)) {
+      return production;
+    }
+    final floors = [?channel.minSupportedBuild, ?production?.minSupportedBuild];
+    return ReleaseManifest.fromJson({
+      ...channel.toJson(),
+      'minSupportedBuild': floors.isEmpty ? null : floors.reduce(max),
+    });
+  }
 
   // 128 random bits, written once. In noBackupDir, which Android leaves out
   // of backups: a phone restored from one must not share the old one's id.

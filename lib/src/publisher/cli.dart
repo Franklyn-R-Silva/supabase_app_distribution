@@ -36,6 +36,8 @@ const _options = {
   '--bucket',
   '--keep',
   '--rollout',
+  '--channel',
+  '--from',
 };
 
 // What each command takes besides --help and --bucket.
@@ -45,7 +47,7 @@ const _commands = {
   'prune': {'--dry-run', '--yes', '--keep'},
   // `rollout 50` is read as --rollout 50.
   'rollout': {'--dry-run', '--rollout', '--no-notify'},
-  'promote': {'--dry-run', '--no-notify'},
+  'promote': {'--dry-run', '--no-notify', '--from'},
   'halt': {'--dry-run'},
   'status': <String>{},
 };
@@ -67,6 +69,10 @@ Usage, from the root of the Flutter app:
   dart run supabase_app_distribution promote [--dry-run]
                                                  give it to every device (as
                                                  rollout 100)
+  dart run supabase_app_distribution promote --from <channel> [--dry-run]
+                                                 point latest.json at the
+                                                 channel's release: the same
+                                                 APK, nothing uploaded
   dart run supabase_app_distribution halt [--dry-run]
                                                  stop it; devices that
                                                  installed it keep it
@@ -87,6 +93,9 @@ Options:
   --rollout <percent>      Staged rollout: only this share of devices (1-99)
                            gets the release, through candidate.json;
                            latest.json stays.
+  --channel <name>         Publish to a release channel, such as beta: moves
+                           channels/<name>/latest.json, which only apps set to
+                           that channel read; latest.json stays.
   --bucket <name>          Storage bucket (default: downloads_app).
   --allow-new-signing-key  Publish an APK signed with another key: every
                            installed app has to be reinstalled by hand.
@@ -168,6 +177,16 @@ parseArguments(List<String> args) {
     ].where({'--keep', '--yes'}.contains);
     if (extra.isNotEmpty) {
       throw FormatException('${extra.join(', ')} only go with prune.');
+    }
+    // A publish would ignore it, and ship a new build instead of promoting.
+    if (options.containsKey('--from')) {
+      throw const FormatException('--from only goes with promote.');
+    }
+    if (options.containsKey('--rollout') && options.containsKey('--channel')) {
+      throw const FormatException(
+        '--rollout does not go with --channel: a channel has no staged '
+        'rollout. Publish to it\nwithout --rollout.',
+      );
     }
     if (options.containsKey('--rollout') &&
         (flags.contains('--mandatory') || options.containsKey('--min-build'))) {
@@ -258,6 +277,8 @@ class Publisher {
         await _link(parsed.options);
       } else if (parsed.command == 'status') {
         await _status(parsed.options);
+      } else if (parsed.options['--from'] != null) {
+        await _promoteFrom(parsed.flags, parsed.options);
       } else if (parsed.command != null) {
         await _rollout(parsed.command!, parsed.flags, parsed.options);
       } else {
@@ -306,8 +327,13 @@ class Publisher {
         'without --rollout.',
       );
     }
-    // Where this publish sends devices: everyone, or a staged rollout.
-    final pointer = rollout == null
+    final channel = options['--channel'];
+    if (channel != null) _checkChannel(channel);
+    // Where this publish sends devices: everyone, a staged rollout, or the
+    // testers of a channel.
+    final pointer = channel != null
+        ? StorageLayout.channel(folder, channel)
+        : rollout == null
         ? StorageLayout.latest(folder)
         : StorageLayout.candidate(folder);
     final pointerName = pointer.split('/').last;
@@ -350,10 +376,15 @@ class Publisher {
         break;
       }
       // A staged rollout this publish replaces (with --rollout) or ends: its
-      // build is below this one.
-      final candidate = auth == null
+      // build is below this one. A channel's publish leaves it alone.
+      final candidate = auth == null || channel != null
           ? null
           : await _manifest(storage, StorageLayout.candidate(folder));
+      // The channel's own forced update, kept as latest.json's is; the app
+      // adds production's.
+      final previous = auth == null || channel == null
+          ? null
+          : await _manifest(storage, pointer);
       if (candidate != null) {
         out.writeln(
           'This publish ${rollout == null ? 'ends' : 'replaces'} the staged '
@@ -396,7 +427,7 @@ class Publisher {
       final requested = flags.contains('--mandatory') ? buildNumber : minBuild;
       final minSupported = carryMinSupportedBuild(
         requested: requested,
-        published: published?.minSupportedBuild,
+        published: (channel == null ? published : previous)?.minSupportedBuild,
       );
       if (minSupported != requested) {
         out.writeln(
@@ -661,7 +692,8 @@ class Publisher {
       out
         ..writeln(
           'Published ${manifest.version}'
-          '${rollout == null ? '' : ' to $rollout% of devices'}.',
+          '${rollout == null ? '' : ' to $rollout% of devices'}'
+          '${channel == null ? '' : ' to channel $channel'}.',
         )
         ..writeln('  ${manifest.url}')
         ..writeln('  ${storage.publicUrl(pointer)}   <- what the app polls');
@@ -696,6 +728,7 @@ class Publisher {
             previous: {
               'previous release': ?published,
               'previous candidate': ?candidate,
+              'previous channel release': ?previous,
             },
           );
           // Anything: an exit code now would make CI publish build + 1.
@@ -1108,6 +1141,8 @@ class Publisher {
     final pointers = [
       StorageLayout.latest(folder),
       StorageLayout.candidate(folder),
+      for (final c in await storage.list('$folder/channels/'))
+        if (c.size == null) StorageLayout.channel(folder, c.name),
     ];
     final pinned = <String, String>{};
     // The pointers before a publish: the CDN may serve them for 60 s more,
@@ -1137,7 +1172,7 @@ class Publisher {
           '(${e.message}), so nothing was deleted.',
         );
       }
-      manifests[pointer.split('/').last] = manifest;
+      manifests[pointer.substring(folder.length + 1)] = manifest;
     }
     for (final MapEntry(key: name, value: manifest) in manifests.entries) {
       pinned['${manifest.semver}/${manifest.build}'] = name;
@@ -1354,6 +1389,84 @@ class Publisher {
         );
       }
       out.writeln('Promoted ${candidate.version}: every device gets it now.');
+      await _notify(storage, folder, flags);
+    } finally {
+      storage.close();
+    }
+  }
+
+  /// `promote --from <channel>`: points latest.json at the channel's
+  /// release, so every device gets the APK its testers ran, with the same
+  /// SHA-256. Builds and uploads no APK.
+  Future<void> _promoteFrom(
+    Set<String> flags,
+    Map<String, String> options,
+  ) async {
+    final channel = options['--from']!;
+    _checkChannel(channel);
+    final app = _loadApp(options);
+    final folder = app.config['folder'] ?? _applicationId();
+    _checkName(folder, 'folder', allowSlash: true);
+    final url = _url(app.settings, app.dotEnvKeys);
+    // A dry run too, as for rollout: the pointers are read past the CDN.
+    final auth = chooseAuth(app.settings, app.dotEnvKeys);
+    final storage = Storage(url, app.bucket, out);
+    try {
+      await _signIn(storage, auth, app.settings);
+      final path = StorageLayout.channel(folder, channel);
+      final latestPath = StorageLayout.latest(folder);
+      final release = await _manifest(storage, path);
+      if (release == null) {
+        throw PublishException(
+          'Nothing to promote: ${storage.publicUrl(path)} does not exist.\n'
+          'Publish to the channel first with `dart run '
+          'supabase_app_distribution --channel $channel`.',
+        );
+      }
+      final latest = await _manifest(storage, latestPath);
+      out.writeln(
+        'Channel $channel: ${release.version}; latest.json: '
+        '${latest?.version ?? 'none'}.',
+      );
+      if (latest != null && release.build <= latest.build) {
+        throw PublishException(
+          '${release.version} is not above latest.json (${latest.version}): '
+          'every device already gets\na build as high.',
+        );
+      }
+      // Production keeps its own forced update: --mandatory on the channel
+      // was for its testers.
+      final promoted = ReleaseManifest.fromJson({
+        ...release.toJson(),
+        'minSupportedBuild': latest?.minSupportedBuild,
+      });
+      if (flags.contains('--dry-run')) {
+        out.writeln(
+          '--dry-run: would point latest.json at ${release.version} '
+          '(sha256 ${release.sha256}).',
+        );
+        await _notify(storage, folder, flags);
+        return;
+      }
+      // Read again right before writing, as rollout does.
+      if ((await _manifest(storage, path))?.encode() != release.encode() ||
+          (await _manifest(storage, latestPath))?.encode() !=
+              latest?.encode()) {
+        throw const PublishException(
+          'The channel or latest.json changed while this ran (another publish '
+          'or promote?),\nso nothing was written. Run again.',
+        );
+      }
+      await storage.uploadText(
+        latestPath,
+        promoted.encode(),
+        'application/json',
+        overwrite: true,
+      );
+      out.writeln(
+        'Promoted ${release.version} from channel $channel: every device '
+        'gets the same APK now\n(sha256 ${release.sha256}).',
+      );
       await _notify(storage, folder, flags);
     } finally {
       storage.close();
@@ -1745,6 +1858,16 @@ List<String> _secretsIn(String dotEnv) {
     ])
       if ((shipped[key] ?? '').isNotEmpty) key,
   ];
+}
+
+// A channel names a folder, also in the policies of private channels.
+void _checkChannel(String name) {
+  if (!RegExp(r'^[a-z0-9][a-z0-9-]{0,31}$').hasMatch(name)) {
+    throw PublishException(
+      'The channel "$name" may only have lowercase letters, digits and "-" '
+      '(not first), up to 32.',
+    );
+  }
 }
 
 int? _positiveInt(String? text, String option) {

@@ -54,6 +54,33 @@ its private files, outside backups, and is in the group when the SHA-256 of
 `<id>:<build>` modulo 100 is below the rollout's percentage
 (`ReleaseManifest.isInRollout`).
 
+### Channels
+
+With `channel:`, the app follows a [release channel](publishing.md#channels)
+besides production:
+
+```dart
+final updates = SupabaseAppDistribution(
+  Supabase.instance.client,
+  channel: isTester ? 'beta' : null,
+);
+```
+
+It reads `<folder>/channels/beta/latest.json` alongside `latest.json` and
+takes the higher build, so a tester never falls behind production. Who
+follows which channel is up to the app: a setting, a flag on the user's
+profile, a build flavor.
+
+- A channel that is missing or cannot be read falls back to production,
+  without an error.
+- The release offered is required when either one is: it has the higher
+  `minSupportedBuild` of the two. A `--mandatory` release of the channel is
+  required only for the apps that follow it.
+- Offline, a required update comes from the last check, the channel's
+  included. Once a check falls back to production, production's counts.
+- Leaving a channel does not take its build back: Android refuses a lower
+  build, so the device keeps it until production passes it.
+
 ## What the user sees
 
 `UpdateGate` checks when the app starts and every time it returns to the

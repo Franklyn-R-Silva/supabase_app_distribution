@@ -1789,6 +1789,38 @@ supabase_app_distribution:
       expect(out.toString(), contains('keep    1.0.0/10  (candidate.json)'));
     });
 
+    test('also keeps the build each channel points at', () async {
+      pubspec();
+      for (var b = 9; b <= 13; b++) {
+        addBuild('1.0.0', b);
+      }
+      publish(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 13,
+          url: 'u',
+          sha256: 's',
+        ),
+      );
+      fake.objects['$base/channels/beta/latest.json'] = utf8.encode(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 10,
+          url: 'u',
+          sha256: 's',
+        ).encode(),
+      );
+      expect(await run(['prune', '--keep', '2', '--yes']), 0, reason: '$err');
+      expect(fake.deletes, [
+        ['$folder/1.0.0/11/app-release.apk', '$folder/1.0.0/11/release.json'],
+        ['$folder/1.0.0/9/app-release.apk', '$folder/1.0.0/9/release.json'],
+      ]);
+      expect(
+        out.toString(),
+        contains('keep    1.0.0/10  (channels/beta/latest.json)'),
+      );
+    });
+
     test('an incomplete delete fails prune, and only warns after a '
         'publish', () async {
       pubspec();
@@ -2139,6 +2171,182 @@ supabase_app_distribution:
         expect(err.toString(), contains('is not above latest.json'));
       }
       expect(fake.objects[latestKey], before);
+    });
+  });
+
+  group('channels', () {
+    const base = 'downloads_app/$folder';
+    const latestKey = '$base/latest.json';
+    const betaKey = '$base/channels/beta/latest.json';
+
+    setUp(() {
+      publish(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 2,
+          url: 'u',
+          sha256: 's',
+          minSupportedBuild: 1,
+          signingCertSha256: keyA,
+        ),
+      );
+      pubspec('name: shop\nversion: 1.1.0+3\n');
+    });
+
+    test('--channel publishes the build as usual and moves only the '
+        "channel's pointer; production's next build goes above it", () async {
+      final before = fake.objects[latestKey];
+      final rollout = utf8.encode('{"a staged rollout": 1}');
+      fake.objects['$base/candidate.json'] = rollout;
+      expect(
+        await run(['--channel', 'beta', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      final beta = fake.manifest(betaKey);
+      expect(beta.version, '1.1.0+3');
+      expect(
+        beta.url,
+        '${fake.url}/storage/v1/object/public/$base/1.1.0/3/app-release.apk',
+      );
+      expect(
+        fake.manifest('$base/1.1.0/3/release.json').toJson(),
+        beta.toJson(),
+      );
+      // Production's floor is not copied in: the app adds it.
+      expect(beta.minSupportedBuild, isNull);
+      expect(fake.objects[latestKey], before);
+      expect(fake.objects['$base/candidate.json'], rollout);
+      expect(out.toString(), contains('Published 1.1.0+3 to channel beta.'));
+      expect(out.toString(), isNot(contains('staged rollout')));
+
+      fake.objects.remove('$base/candidate.json');
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+      expect(fake.manifest(latestKey).version, '1.1.0+4');
+      expect(fake.manifest(betaKey).version, '1.1.0+3');
+    });
+
+    test('--mandatory on a channel is for its testers, and stays on its '
+        'next release', () async {
+      expect(
+        await run(['--channel', 'beta', '--mandatory', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      expect(fake.manifest(betaKey).minSupportedBuild, 3);
+      expect(fake.manifest(latestKey).minSupportedBuild, 1);
+      expect(
+        await run(['--channel', 'beta', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      expect(fake.manifest(betaKey).version, '1.1.0+4');
+      expect(fake.manifest(betaKey).minSupportedBuild, 3);
+    });
+
+    test('promote --from points latest.json at the channel release, the same '
+        'APK, uploading nothing else', () async {
+      expect(
+        await run(['--channel', 'beta', '--mandatory', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      final beta = fake.manifest(betaKey);
+      fake.log.clear();
+      expect(await run(['promote', '--from', 'beta']), 0, reason: '$err');
+      final latest = fake.manifest(latestKey);
+      expect(latest.version, '1.1.0+3');
+      expect(latest.sha256, beta.sha256);
+      expect(latest.url, beta.url);
+      expect(latest.signingCertSha256, keyA);
+      // Production keeps its own forced update.
+      expect(latest.minSupportedBuild, 1);
+      expect(
+        fake.log.where((l) => l.startsWith('POST /storage/v1/object/down')),
+        ['POST /storage/v1/object/$latestKey'],
+      );
+      // latest.json moved: the apps that listen check now.
+      expect(fake.log.last, 'POST /realtime/v1/api/broadcast');
+      expect(builds, hasLength(1));
+      expect(out.toString(), contains('Promoted 1.1.0+3 from channel beta'));
+
+      // Production has it now: nothing to promote.
+      expect(await run(['promote', '--from', 'beta']), 1);
+      expect(err.toString(), contains('is not above latest.json (1.1.0+3)'));
+    });
+
+    test(
+      '--dry-run changes nothing for --channel and promote --from',
+      () async {
+        expect(
+          await run(['--channel', 'beta', '--notes', 'x']),
+          0,
+          reason: '$err',
+        );
+        final before = {
+          for (final MapEntry(:key, :value) in fake.objects.entries)
+            key: [...value],
+        };
+        for (final args in [
+          ['--channel', 'beta', '--dry-run', '--notes', 'x'],
+          ['promote', '--from', 'beta', '--dry-run'],
+        ]) {
+          expect(await run(args), 0, reason: '$args $err');
+        }
+        expect(fake.objects, before);
+        expect(builds, hasLength(1));
+        expect(
+          out.toString(),
+          allOf(
+            contains('$folder/channels/beta/latest.json:'),
+            contains('would point latest.json at 1.1.0+3'),
+          ),
+        );
+      },
+    );
+
+    test('promote --from refuses a channel without a release, and writes '
+        'nothing when a pointer moved while it ran', () async {
+      expect(await run(['promote', '--from', 'beta']), 1);
+      expect(err.toString(), contains('Nothing to promote'));
+
+      expect(
+        await run(['--channel', 'beta', '--notes', 'x']),
+        0,
+        reason: '$err',
+      );
+      final before = fake.objects[latestKey];
+      // Another publish to the channel lands between the read and the write.
+      fake.afterFirstRead[betaKey] = () {
+        fake.objects[betaKey] = utf8.encode(
+          ReleaseManifest.fromJson({
+            ...fake.manifest(betaKey).toJson(),
+            'build': 4,
+          }).encode(),
+        );
+      };
+      expect(await run(['promote', '--from', 'beta']), 1);
+      expect(err.toString(), contains('changed while this ran'));
+      expect(fake.objects[latestKey], before);
+    });
+
+    test('refuses a bad channel name, --rollout with --channel and --from '
+        'without promote', () async {
+      for (final name in ['Beta', 'beta/x', '-beta', '', 'a' * 33]) {
+        expect(await run(['--channel', name, '--notes', 'x']), 1, reason: name);
+        expect(await run(['promote', '--from', name]), 1, reason: name);
+      }
+      expect(err.toString(), contains('may only have lowercase letters'));
+      expect(
+        await run(['--channel', 'beta', '--rollout', '10', '--notes', 'x']),
+        64,
+      );
+      expect(err.toString(), contains('a channel has no staged rollout'));
+      expect(await run(['--from', 'beta', '--notes', 'x']), 64);
+      expect(await run(['halt', '--from', 'beta']), 64);
+      expect(await run(['rollout', '50', '--channel', 'beta']), 64);
+      expect(builds, isEmpty);
+      expect(fake.objects.keys, [latestKey]);
     });
   });
 
