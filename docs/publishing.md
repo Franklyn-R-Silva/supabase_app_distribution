@@ -76,14 +76,16 @@ In this order, and each step stops the publish when it fails:
 6. Uploads `<folder>/<semver>/<build>/app-release.apk` (in 6 MB resumable
    chunks above 6 MB), or one `app-<abi>-release.apk` per ABI with
    `--split-per-abi`, and reads it back through its public URL to confirm the
-   size. Each build gets its own folder, and only `latest.json` is uploaded
-   with overwrite: if a build's file is already there, Storage refuses it and
-   the publish stops, so a published APK is never replaced.
+   size. Each build gets its own folder, and only the pointers, `latest.json`
+   and a staged rollout's `candidate.json`, are uploaded with overwrite: if a
+   build's file is already there, Storage refuses it and the publish stops,
+   so a published APK is never replaced.
 7. Uploads `<folder>/<semver>/<build>/release.json`, then
-   `<folder>/latest.json`: the same manifest, the pointer last, so devices
-   never see a release whose APK is not there. Before moving the pointer it
-   lists the build folders again, and stops if another publish took a build
-   as high meanwhile.
+   `<folder>/latest.json` (`candidate.json` with `--rollout`, see
+   [Staged rollouts](#staged-rollouts)): the same manifest, the pointer last,
+   so devices never see a release whose APK is not there. Before moving the
+   pointer it lists the build folders again, and stops if another publish
+   took a build as high meanwhile.
 
 ## First install
 
@@ -135,6 +137,7 @@ unknown apps** for the app itself too (see
 | `--notes <text>` | Release notes. Default: the version's section of `CHANGELOG.md`. |
 | `--mandatory` | Every older build must update: `minSupportedBuild` becomes this build. |
 | `--min-build <n>` | Builds below `n` must update. |
+| `--rollout <percent>` | Only this share of devices (1 to 99) gets the release, until it is promoted (see [Staged rollouts](#staged-rollouts)). |
 | `--bucket <name>` | Storage bucket. Wins over `pubspec.yaml`. |
 | `--allow-new-signing-key` | Publish an APK signed with a different key (see below). |
 | `--split-per-abi` | Build and publish one APK per ABI (see below). |
@@ -143,6 +146,8 @@ unknown apps** for the app itself too (see
 `dart run supabase_app_distribution init [--bucket <name>]` sets up the bucket
 and the SQL, as described above. `dart run supabase_app_distribution link
 [--bucket <name>]` prints the install link (see [First install](#first-install)).
+`rollout <percent>`, `promote` and `halt` raise, finish and stop a staged
+rollout (see [Staged rollouts](#staged-rollouts)).
 
 ## Options in pubspec.yaml
 
@@ -390,8 +395,9 @@ dart run supabase_app_distribution prune --keep 3            # asks, then delete
 dart run supabase_app_distribution prune --keep 3 --yes      # no question, for scripts and CI
 ```
 
-- It keeps the newest `n` builds by build number, and always the build
-  `latest.json` points at, even when a rollback left it older than those.
+- It keeps the newest `n` builds by build number, and always the builds
+  `latest.json` and `candidate.json` point at, even when a rollback left them
+  older than those.
   It reads `latest.json` from the bucket with the publisher's credentials,
   not through the public URL, whose CDN may serve the one before a rollback
   for up to 60 s. Without a readable `latest.json` (deleted or invalid) it
@@ -413,20 +419,84 @@ by default, and `n` must be 2 or more, since devices may read the previous
 `latest.json` from the CDN for up to 60 s. It runs right after `latest.json`
 moves. If it fails, the release is out anyway, so the publish only warns.
 
+## Staged rollouts
+
+A staged rollout gives a release to a share of the devices first, so a crash
+on start or a screen broken on one Android version reaches a few of them
+instead of the whole fleet:
+
+```sh
+dart run supabase_app_distribution --rollout 10   # build and publish to 10% of the devices
+dart run supabase_app_distribution rollout 50     # raise it to 50%
+dart run supabase_app_distribution promote        # every device (as rollout 100)
+dart run supabase_app_distribution halt           # stop it
+```
+
+- `--rollout <percent>`, 1 to 99, publishes as usual: the APK, then its
+  `release.json`. Instead of moving `latest.json`, it then writes the same
+  manifest with `"rolloutPercent": 10` to `<folder>/candidate.json`. The other
+  devices stay on the release in `latest.json`.
+- `rollout <percent>` raises the percentage in `candidate.json`. It builds and
+  uploads no APK, and only goes up: to go back, `halt`.
+- `promote`, or `rollout 100`, points `latest.json` at the candidate and
+  deletes `candidate.json`. Every device then gets the same APK, with the same
+  SHA-256, that the first ones ran.
+- `halt` deletes `candidate.json`, even one broken by a hand edit. Devices
+  that have not installed the release no longer get it. Those that did keep
+  it, since Android refuses a lower build; publish the fix to reach them (see
+  [Rolling back](#rolling-back)).
+- Like a publish, each change reaches devices within about a minute: the CDN
+  may keep serving a pointer for up to 60 s (`max-age=60`), so a device can
+  still start the download of a halted release in that minute.
+- All of them take `--dry-run`. `rollout`, `promote` and `halt` need the
+  publisher's credentials even then: they read the manifests from the bucket,
+  not through the CDN. `rollout` and `promote` read both pointers again right
+  before writing, and stop with "changed while this ran" when a publish or
+  another rollout moved one meanwhile: run them again.
+
+Each install of the app keeps a random id, created on the first check that
+finds a candidate above `latest.json`, in the app's private files that
+Android leaves out of backups. A device is in the
+rollout when the SHA-256 of `<id>:<build>`, read as a number, modulo 100, is
+below the percentage. So a device keeps its answer for a release, raising the
+percentage only adds devices, and each release starts with another group.
+Clearing the app's data gives it a new id, which may move it in or out.
+
+- **Required updates** are refused with `--rollout`: `--mandatory` and
+  `--min-build` have to reach every device, so publish them without it.
+  Offline, a forced update still comes from the last `latest.json` read, never
+  from `candidate.json`.
+- **A new publish** replaces a live rollout with `--rollout`, since its build
+  is higher, and ends it without: once `latest.json` moves above the
+  candidate, `candidate.json` is deleted. The publisher says which.
+- **A candidate not above `latest.json`** is never raised or promoted;
+  `halt` deletes it.
+- **Apps on 0.1.x** read only `latest.json`, so they get the release at
+  `promote`, with everyone, and never before.
+- **`prune`** keeps the build `candidate.json` points at.
+- **After upgrading the package**, run `dart run supabase_app_distribution
+  init` again and apply the new migration (or run the new SQL by hand): it
+  lets publishers overwrite `candidate.json`, which raising a rollout, or
+  replacing a live one, needs.
+
 ## Rolling back
 
-Android refuses to install a lower `versionCode` over a higher one. Pointing
-`latest.json` back at an older release therefore only stops devices that have
-not updated yet; the ones that did keep the newer build. To do it, copy the
-older build's whole `release.json` over `latest.json`: editing only the
-top-level fields would leave apps reading `apks` on the newer build. To undo a
-bad release for everyone, publish the fix (or the old code) as a new, higher
-build.
+Android refuses to install a lower `versionCode` over a higher one, so a
+release cannot be taken back from the devices that installed it. Publish it
+with `--rollout` to limit who gets it first, and `halt` it if it goes wrong:
+the devices that have not updated stay on the release in `latest.json`. To
+undo a bad release on the devices that installed it, publish the fix (or the
+old code) as a new, higher build.
 
-The next publish goes above the rolled-back build, whatever `pubspec.yaml`
-says: with `latest.json` back on 12 and the bad 13 still in the bucket, it
-publishes 14, so the devices that installed 13 get the fix too. The bad
-build's folder is never overwritten; `prune` deletes it once it is old enough.
+That publish goes above the bad build, whatever `pubspec.yaml` says: with the
+bad 13 halted or rolled back and still in the bucket, it publishes 14, so the
+devices that installed 13 get the fix too. The bad build's folder is never
+overwritten; `prune` deletes it once it is old enough.
+
+To stop a release already out to every device, by hand: in Supabase Studio,
+copy the previous build's whole `<semver>/<build>/release.json` over
+`latest.json` (editing only the top-level fields would leave apps reading
+`apks` on the bad build).
 
 ## When something fails
 
