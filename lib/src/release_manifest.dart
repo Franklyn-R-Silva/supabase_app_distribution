@@ -16,7 +16,8 @@ import 'dart:convert';
 /// without configuration: the publisher reads it from
 /// `android/app/build.gradle(.kts)`, the app from its own package.
 abstract final class StorageLayout {
-  /// The default public bucket, one folder per app; apps may choose another.
+  /// The default public bucket. A Supabase project has one, whatever its
+  /// name, shared by all its apps: one folder per app.
   static const String defaultBucket = 'downloads_app';
 
   /// The fixed address apps poll, overwritten on every publish.
