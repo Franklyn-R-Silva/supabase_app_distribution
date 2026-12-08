@@ -13,6 +13,7 @@ import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 const _channel = MethodChannel('supabase_app_distribution');
 const _apkUrl = 'https://cdn.example.com/app-release.apk';
 final _apkBytes = List<int>.generate(1000, (i) => i % 256);
+const _deadPid = 999999999; // Above Linux's largest pid.
 
 ReleaseManifest _release({
   int build = 8,
@@ -124,11 +125,28 @@ void main() {
         ..writeAsBytesSync(_apkBytes);
       File('${apk.path}.part').writeAsBytesSync([1, 2]); // 0.1.0's name
       File('${apk.path}.${'a' * 64}.part').writeAsBytesSync([1, 2]);
-      File('${apk.path}.lock').createSync();
+      final lock = File('${apk.path}.lock')..writeAsStringSync('$pid 1');
       File('${cache.path}/other.txt').createSync();
+      List<String> files() =>
+          cache.listSync().map((f) => f.uri.pathSegments.last).toList();
+
+      // A live download (the lock's process runs) keeps its part and lock.
       await check(() => http.Response(_release(build: 7).encode(), 200));
       expect(
-        cache.listSync().map((f) => f.uri.pathSegments.last),
+        files(),
+        unorderedEquals([
+          'supabase_app_distribution.json',
+          'other.txt',
+          'supabase_app_distribution.apk.part',
+          'supabase_app_distribution.apk.${'a' * 64}.part',
+          'supabase_app_distribution.apk.lock',
+        ]),
+      );
+
+      lock.writeAsStringSync('$_deadPid 1');
+      await check(() => http.Response(_release(build: 7).encode(), 200));
+      expect(
+        files(),
         unorderedEquals(['supabase_app_distribution.json', 'other.txt']),
       );
     });
@@ -310,11 +328,13 @@ void main() {
       );
 
       // Serves the APK in 100-byte chunks and honours Range. [cut] drops the
-      // connection after that byte; [ignoreRange] answers 200 anyway.
+      // connection after that byte; [ignoreRange] answers 200 anyway;
+      // [wrongRange] sends another range than the one asked for.
       MockClient server(
         List<String?> ranges, {
         int? cut,
         bool ignoreRange = false,
+        bool wrongRange = false,
       }) => MockClient.streaming((request, _) async {
         final range = request.headers['range'];
         ranges.add(range);
@@ -333,10 +353,16 @@ void main() {
           if (cut != null) throw http.ClientException('Connection lost');
         }
 
+        final size = _apkBytes.length;
         return http.StreamedResponse(
           body(),
           from > 0 ? 206 : 200,
-          contentLength: _apkBytes.length - from,
+          contentLength: size - from,
+          headers: {
+            if (from > 0)
+              'content-range':
+                  'bytes ${wrongRange ? 0 : from}-${size - 1}/$size',
+          },
         );
       });
 
@@ -344,6 +370,7 @@ void main() {
         List<String?> ranges, {
         int? cut,
         bool ignoreRange = false,
+        bool wrongRange = false,
         List<int>? progress,
       }) => http.runWithClient(
         () => SupabaseAppDistribution(supabase).download(
@@ -351,8 +378,15 @@ void main() {
           onProgress: (received, total) =>
               progress?.add(received * 100 ~/ total),
         ),
-        () => server(ranges, cut: cut, ignoreRange: ignoreRange),
+        () => server(
+          ranges,
+          cut: cut,
+          ignoreRange: ignoreRange,
+          wrongRange: wrongRange,
+        ),
       );
+
+      File lock() => File('${cache.path}/supabase_app_distribution.apk.lock');
 
       List<String> files() =>
           cache.listSync().map((f) => f.uri.pathSegments.last).toList();
@@ -379,6 +413,15 @@ void main() {
         final apk = await fetch(ranges, ignoreRange: true);
         expect(ranges, ['bytes=600-']);
         expect(apk.readAsBytesSync(), _apkBytes);
+      });
+
+      test('drops the part when a 206 is for another range', () async {
+        part().writeAsBytesSync(_apkBytes.sublist(0, 600));
+        await expectLater(
+          fetch([], wrongRange: true),
+          fails(UpdateFailure.network),
+        );
+        expect(files(), isEmpty);
       });
 
       test('keeps a complete part on 416, deletes a wrong one', () async {
@@ -422,15 +465,44 @@ void main() {
         expect(files(), ['supabase_app_distribution.apk']);
       });
 
-      test('takes over the lock of a download that was killed', () async {
-        File('${cache.path}/supabase_app_distribution.apk.lock')
-          ..createSync()
-          ..setLastModifiedSync(
-            DateTime.now().subtract(const Duration(minutes: 10)),
-          );
-        final apk = await fetch([]);
-        expect(apk.readAsBytesSync(), _apkBytes);
+      test('waits for a live lock, showing its progress', () async {
+        lock().writeAsStringSync('$pid 1');
+        part().writeAsBytesSync(_apkBytes.sublist(0, 600));
+        final progress = <int>[];
+        final done = fetch([], progress: progress);
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(progress, allOf(isNotEmpty, everyElement(60)));
+        lock().deleteSync(); // The other download ends.
+        expect((await done).readAsBytesSync(), _apkBytes);
+        expect(progress.last, 100);
+      });
+
+      test('takes over the lock of a process that was killed', () async {
+        lock().writeAsStringSync('$_deadPid 1');
+        expect((await fetch([])).readAsBytesSync(), _apkBytes);
         expect(files(), ['supabase_app_distribution.apk']);
+      });
+
+      test('takes over a lock dated after now (clock set back)', () async {
+        lock()
+          ..writeAsStringSync('$pid 1')
+          ..setLastModifiedSync(DateTime.now().add(const Duration(days: 1)));
+        expect((await fetch([])).readAsBytesSync(), _apkBytes);
+        expect(files(), ['supabase_app_distribution.apk']);
+      });
+
+      test('leaves alone a lock someone else took over', () async {
+        await download(_release(), () {
+          lock().writeAsStringSync('someone else');
+          return http.Response.bytes(_apkBytes, 200);
+        });
+        expect(lock().readAsStringSync(), 'someone else');
+      });
+
+      test('reports a disk error as an UpdateException', () async {
+        cache.deleteSync(recursive: true);
+        await expectLater(fetch([]), fails(UpdateFailure.network));
+        cache.createSync();
       });
     });
   });

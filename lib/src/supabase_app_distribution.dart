@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -129,9 +130,13 @@ class SupabaseAppDistribution {
     // short, are dead weight.
     final apk = _apk(info);
     await _quietly(apk.delete);
-    await _quietly(
-      () => _leftovers(apk).asyncMap((file) => file.delete()).drain<void>(),
-    );
+    // Not the part and the lock of a live download (a rollback, say).
+    final look = await _look(apk);
+    if (look == null || _dead(look)) {
+      await _quietly(
+        () => _leftovers(apk).asyncMap((file) => file.delete()).drain<void>(),
+      );
+    }
     return null;
   }
 
@@ -215,7 +220,8 @@ class SupabaseAppDistribution {
   ///
   /// Safe to call twice at the same time, for example from the UI and a
   /// background isolate: the second call waits for the first one to end,
-  /// then returns its APK (or downloads it, when the first one failed).
+  /// reporting its progress, then returns its APK (or downloads it, when the
+  /// first one failed).
   ///
   /// Throws [UpdateException].
   Future<File> download(
@@ -230,46 +236,108 @@ class SupabaseAppDistribution {
       );
     }
     final apk = _apk(await _info);
-    final lock = File('${apk.path}.lock');
-    await _lock(apk, lock);
+    // Named after the release, so the part of another one is never continued.
+    final part = File('${apk.path}.${release.sha256}.part');
+    final token = '$pid ${Random().nextInt(1 << 32)}';
     try {
-      return await _download(apk, release, onProgress);
+      await _lock(apk, token, () async {
+        final stat = await part.stat();
+        if (stat.type != FileSystemEntityType.notFound) {
+          onProgress?.call(stat.size, release.sizeBytes);
+        }
+      });
+      return await _download(apk, part, release, onProgress);
+    } on FileSystemException catch (e) {
+      // A full disk, or Android clearing the cache mid-download.
+      throw UpdateException(
+        UpdateFailure.network,
+        'The download could not be saved. Try again later. (${e.message})',
+      );
     } finally {
-      await _quietly(lock.delete);
+      await _unlock(File('${apk.path}.lock'), token);
     }
   }
 
-  // A download killed before its `finally` leaves the lock behind: stale once
-  // no download file changed for longer than a live one stays quiet (the
-  // request and every chunk get [_timeout]).
+  // Longer than a live download stays quiet: the request and every chunk
+  // get [_timeout].
   static const _staleAfter = Duration(minutes: 3);
 
-  static Future<void> _lock(File apk, File lock) async {
+  // The lock holds `<pid> <random>`. Its owner is dead once that process is
+  // gone, or once the lock and the parts stay unchanged for [_staleAfter]:
+  // a Stopwatch, which stops while the device sleeps like the owner's timers
+  // do; the wall clock judges only a lock seen for the first time.
+  static Future<void> _lock(
+    File apk,
+    String token,
+    Future<void> Function() onWait,
+  ) async {
+    final lock = File('${apk.path}.lock');
+    final quiet = Stopwatch();
+    (String, int)? seen;
     while (true) {
       try {
         await lock.create(exclusive: true);
+        await lock.writeAsString(token);
         return;
       } on PathExistsException {
-        if (await _stale(apk)) {
-          await _quietly(lock.delete);
-        } else {
-          await Future<void>.delayed(const Duration(milliseconds: 500));
+        final look = await _look(apk); // null: gone, so try again.
+        if (look != null) {
+          final (owner, _, size) = look;
+          if (_dead(look, clock: seen == null) ||
+              ((owner, size) == seen && quiet.elapsed >= _staleAfter)) {
+            await _unlock(lock, owner);
+            continue;
+          }
+          if ((owner, size) != seen) {
+            seen = (owner, size);
+            quiet
+              ..reset()
+              ..start();
+          }
         }
+        await onWait();
+        await Future<void>.delayed(const Duration(milliseconds: 500));
       }
     }
   }
 
-  static Future<bool> _stale(File apk) async {
-    final now = DateTime.now();
+  // The lock's content, how far from now the latest change to the lock or a
+  // part is (either way: the clock may have been set back), and the parts'
+  // total size; null when the lock is gone.
+  static Future<(String, Duration, int)?> _look(File apk) async {
+    final lock = File('${apk.path}.lock');
     try {
+      final owner = String.fromCharCodes(await lock.readAsBytes());
+      final now = DateTime.now();
+      var age = now.difference(await lock.lastModified()).abs();
+      var size = 0;
       await for (final file in _leftovers(apk)) {
-        if (now.difference(await file.lastModified()) < _staleAfter) {
-          return false;
-        }
+        final stat = await file.stat();
+        final since = now.difference(stat.modified).abs();
+        if (since < age) age = since;
+        size += stat.size;
       }
-      return true;
+      return (owner, age, size);
     } on FileSystemException {
-      return false; // A file went away: the download is still moving.
+      return null;
+    }
+  }
+
+  static bool _dead((String, Duration, int) look, {bool clock = true}) {
+    final owner = look.$1.split(' ').first;
+    return (owner.isNotEmpty &&
+            owner != '$pid' &&
+            !Directory('/proc/$owner').existsSync()) ||
+        (clock && look.$2 >= _staleAfter);
+  }
+
+  // Only while it holds [token]: a lock taken over belongs to someone else.
+  static Future<void> _unlock(File lock, String token) async {
+    try {
+      final held = String.fromCharCodes(await lock.readAsBytes());
+      if (held == token) await lock.delete();
+    } on FileSystemException {
+      // Gone already.
     }
   }
 
@@ -281,13 +349,12 @@ class SupabaseAppDistribution {
 
   Future<File> _download(
     File apk,
+    File part,
     ReleaseManifest release,
     void Function(int received, int total)? onProgress,
   ) async {
     if (await _matches(apk, release)) return apk;
 
-    // Named after the release, so the part of another one is never continued.
-    final part = File('${apk.path}.${release.sha256}.part');
     await for (final file in _leftovers(apk)) {
       if (file.path.endsWith('.part') && file.path != part.path) {
         await _quietly(file.delete);
@@ -322,6 +389,15 @@ class SupabaseAppDistribution {
         }
         // 200: the server ignored the Range, so the part starts over.
         if (status == 200) received = 0;
+        // A 206 of another range would graft the wrong bytes onto the part.
+        final range = response.headers['content-range'] ?? '';
+        if (status == 206 && !range.startsWith('bytes $received-')) {
+          await _quietly(part.delete);
+          throw const UpdateException(
+            UpdateFailure.network,
+            'The server sent the wrong piece of the file. Try again.',
+          );
+        }
         final total =
             received + (response.contentLength ?? release.sizeBytes - received);
         final sink = part.openWrite(
@@ -351,7 +427,7 @@ class SupabaseAppDistribution {
 
     // Deleted when wrong: kept, the next try would install the same bad file.
     if (!await _matches(part, release)) {
-      await part.delete();
+      await _quietly(part.delete);
       throw const UpdateException(
         UpdateFailure.corrupted,
         'The downloaded file is incomplete. Try again to download it again.',
