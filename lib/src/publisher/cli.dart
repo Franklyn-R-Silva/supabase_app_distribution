@@ -507,17 +507,18 @@ class Publisher {
           needsAapt2: needsAapt2,
           publishedPackage: published?.packageName,
         );
-        // An APK built before carries the .env of that day, not today's.
-        if (!building && app.bundlesDotEnv) {
+        // An APK built before carries the .env of that day, not today's, and
+        // may predate removing .env from the assets.
+        if (!building) {
           final text = await readZipText(apk, 'assets/flutter_assets/.env');
           final secrets = text == null ? const <String>[] : _secretsIn(text);
           if (secrets.isNotEmpty) {
             final message =
                 '$apkPath carries a .env that holds ${secrets.join(' and ')}, '
-                'and anyone can\ndownload it from the public bucket. Delete '
-                'the line from .env and build the\nAPK again (without '
-                '--no-build or --apk). If an APK with it is already out,\n'
-                'change the password or secret key too.';
+                'and anyone can\ndownload it from the public bucket. Build the '
+                'APK again (without --no-build or\n--apk), with the line '
+                'deleted from .env or .env out of the assets. If an APK\nwith '
+                'it is already out, change the password or secret key too.';
             if (!dryRun) throw PublishException(message);
             err.writeln('warning: $message');
           }
@@ -1406,7 +1407,6 @@ Next:
     Map<String, String> config,
     String bucket,
     Map<String, String> settings,
-    bool bundlesDotEnv,
     String dotEnvKeys,
   })
   _loadApp(Map<String, String> options, {bool refuseBundledSecrets = false}) {
@@ -1431,7 +1431,7 @@ Next:
         ? _secretsIn(dotEnv.readAsStringSync())
         : const <String>[];
     // Valid YAML: readPubspecOptions has refused anything else.
-    final doc = loadYaml(pubspec);
+    final doc = secrets.isEmpty ? null : loadYaml(pubspec);
     final flutter = doc is Map<Object?, Object?> ? doc['flutter'] : null;
     final assets = flutter is Map<Object?, Object?> ? flutter['assets'] : null;
     // `- .env`, `- path: .env` (flavors, platforms and transformers aside),
@@ -1443,8 +1443,7 @@ Next:
           const {'/', '/.env'}.contains(Uri.parse('/').resolveUri(uri).path);
     }
 
-    final bundlesDotEnv = assets is List<Object?> && assets.any(shipsDotEnv);
-    if (bundlesDotEnv && secrets.isNotEmpty) {
+    if (assets is List<Object?> && assets.any(shipsDotEnv)) {
       final message =
           '.env holds ${secrets.join(' and ')}, and pubspec.yaml lists .env '
           'under `flutter: assets:`,\nso every build carries .env inside the '
@@ -1461,7 +1460,6 @@ Next:
       config: config,
       bucket: bucket,
       settings: mergeSettings(fromFile, environment),
-      bundlesDotEnv: bundlesDotEnv,
       // Names only, never values: tells "not set" from "set under another
       // name".
       dotEnvKeys: fromFile.isNotEmpty

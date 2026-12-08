@@ -257,11 +257,21 @@ String? explainApkMismatch({
 /// carries, or `null` when it has none.
 ///
 /// Reads only the end of the file, its central directory and that entry: an
-/// APK of 100 MB is not loaded in RAM.
+/// APK of 100 MB is not loaded in RAM. Fails closed: a directory it cannot
+/// walk to its end (ZIP64, damaged) throws instead of reading as no entry.
 Future<String?> readZipText(File file, String name) async {
   final zip = await file.open();
+  PublishException unreadable() => PublishException(
+    '${file.path}: its zip directory cannot be read (ZIP64 or damaged), so '
+    'its $name\nwas not checked.',
+  );
   try {
+    final size = await zip.length();
     Future<Uint8List> read(int position, int length) async {
+      // Never past the end: a damaged size must not allocate gigabytes.
+      if (position < 0 || length < 0 || position + length > size) {
+        throw unreadable();
+      }
       await zip.setPosition(position);
       return zip.read(length);
     }
@@ -271,21 +281,38 @@ Future<String?> readZipText(File file, String name) async {
     int u32(Uint8List b, int at) =>
         ByteData.sublistView(b).getUint32(at, Endian.little);
 
-    // The end of central directory record closes the file, unless a comment
-    // of up to 64 KB follows it.
-    final size = await zip.length();
+    // The end of central directory record closes the file, followed only by
+    // the comment (up to 64 KB) whose length it states.
     final tail = await read(max(0, size - 22 - 0xffff), min(size, 22 + 0xffff));
     var end = tail.length - 22;
-    while (end >= 0 && u32(tail, end) != 0x06054b50) {
+    while (end >= 0 &&
+        (u32(tail, end) != 0x06054b50 ||
+            end + 22 + u16(tail, end + 20) != tail.length)) {
       end--;
     }
     if (end < 0) {
       throw PublishException('${file.path} is not an APK (not a zip file).');
     }
-    final directory = await read(u32(tail, end + 16), u32(tail, end + 12));
+    // ZIP64 puts 0xffff… in these fields and the real values elsewhere.
+    const zip64 = 0xffffffff;
+    final directorySize = u32(tail, end + 12);
+    final directoryOffset = u32(tail, end + 16);
+    if (u16(tail, end + 10) == 0xffff ||
+        directorySize == zip64 ||
+        directoryOffset == zip64) {
+      throw unreadable();
+    }
+    final directory = await read(directoryOffset, directorySize);
     // Each entry: a 46-byte header, then its name, extra field and comment.
     var at = 0;
-    while (at + 46 <= directory.length && u32(directory, at) == 0x02014b50) {
+    while (at < directory.length) {
+      if (u32(directory, at) != 0x02014b50) throw unreadable();
+      final compressed = u32(directory, at + 20);
+      final length = u32(directory, at + 24);
+      final offset = u32(directory, at + 42);
+      if (compressed == zip64 || length == zip64 || offset == zip64) {
+        throw unreadable();
+      }
       final nameEnd = at + 46 + u16(directory, at + 28);
       final entry = utf8.decode(
         directory.sublist(at + 46, nameEnd),
@@ -293,12 +320,12 @@ Future<String?> readZipText(File file, String name) async {
       );
       if (entry == name) {
         // The data follows the local header, whose name and extra field may
-        // differ in length from the central directory's.
-        final offset = u32(directory, at + 42);
+        // differ in length from the central directory's; with a data
+        // descriptor, its sizes are 0, so the directory's are used.
         final local = await read(offset, 30);
         final data = await read(
           offset + 30 + u16(local, 26) + u16(local, 28),
-          u32(directory, at + 20),
+          compressed,
         );
         final bytes = switch (u16(directory, at + 10)) {
           0 => data,
@@ -308,11 +335,17 @@ Future<String?> readZipText(File file, String name) async {
             'cannot be checked.',
           ),
         };
+        if (bytes.length != length) throw unreadable();
         return utf8.decode(bytes, allowMalformed: true);
       }
       at = nameEnd + u16(directory, at + 30) + u16(directory, at + 32);
     }
+    if (directory.isEmpty || at != directory.length) throw unreadable();
     return null;
+  } on RangeError {
+    throw unreadable();
+  } on FormatException {
+    throw unreadable();
   } finally {
     await zip.close();
   }

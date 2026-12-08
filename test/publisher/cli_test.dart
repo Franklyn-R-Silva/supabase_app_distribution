@@ -237,8 +237,13 @@ const apkType = 'application/vnd.android.package-archive';
 String abiApk(String abi) =>
     defaultApkPath.replaceFirst('app-release', 'app-$abi-release');
 
-/// A zip, as an APK is, of [files]: deflated, or stored.
-List<int> zipOf(Map<String, String> files, {bool deflate = true}) {
+/// A zip, as an APK is, of [files]: deflated, or stored; with [descriptor],
+/// the sizes follow the data instead of being in the local header.
+Uint8List zipOf(
+  Map<String, String> files, {
+  bool deflate = true,
+  bool descriptor = false,
+}) {
   Uint8List header(int length, Map<int, int> u16, Map<int, int> u32) {
     final data = ByteData(length);
     u16.forEach((at, v) => data.setUint16(at, v, Endian.little));
@@ -249,6 +254,7 @@ List<int> zipOf(Map<String, String> files, {bool deflate = true}) {
   final entries = BytesBuilder();
   final directory = BytesBuilder();
   final method = deflate ? 8 : 0;
+  final flags = descriptor ? 8 : 0;
   for (final MapEntry(:key, :value) in files.entries) {
     final name = utf8.encode(key);
     final raw = utf8.encode(value);
@@ -257,7 +263,7 @@ List<int> zipOf(Map<String, String> files, {bool deflate = true}) {
       ..add(
         header(
           46,
-          {10: method, 28: name.length},
+          {8: flags, 10: method, 28: name.length},
           {0: 0x02014b50, 20: data.length, 24: raw.length, 42: entries.length},
         ),
       )
@@ -268,20 +274,33 @@ List<int> zipOf(Map<String, String> files, {bool deflate = true}) {
       ..add(
         header(
           30,
-          {8: method, 26: name.length, 28: 3},
-          {0: 0x04034b50, 18: data.length, 22: raw.length},
+          {6: flags, 8: method, 26: name.length, 28: 3},
+          {
+            0: 0x04034b50,
+            18: descriptor ? 0 : data.length,
+            22: descriptor ? 0 : raw.length,
+          },
         ),
       )
       ..add(name)
       ..add([0, 0, 0])
       ..add(data);
+    if (descriptor) {
+      entries.add(
+        header(16, {}, {0: 0x08074b50, 8: data.length, 12: raw.length}),
+      );
+    }
   }
   final end = header(
     22,
     {8: files.length, 10: files.length},
     {0: 0x06054b50, 12: directory.length, 16: entries.length},
   );
-  return [...entries.takeBytes(), ...directory.takeBytes(), ...end];
+  return Uint8List.fromList([
+    ...entries.takeBytes(),
+    ...directory.takeBytes(),
+    ...end,
+  ]);
 }
 
 void main() {
@@ -1185,6 +1204,7 @@ supabase_app_distribution:
   });
 
   group('.env as a Flutter asset', () {
+    const bundled = 'assets/flutter_assets/.env';
     void dotEnv(String text) =>
         File('${app.path}/.env').writeAsStringSync(text);
     void assets(String entries) =>
@@ -1229,16 +1249,10 @@ supabase_app_distribution:
     });
 
     test('refuses an APK built before that still carries the password in '
-        'its .env', () async {
+        'its .env, an asset then or still', () async {
       dotEnv('SUPABASE_ANON_KEY=anon\n');
       assets('    - .env\n');
-      const bundled = 'assets/flutter_assets/.env';
-      Future<int> publishApk(
-        Map<String, String> files, {
-        bool deflate = true,
-        List<String> extra = const [],
-      }) {
-        final zip = zipOf(files, deflate: deflate);
+      Future<int> publishApk(List<int> zip, {List<String> extra = const []}) {
         File('${app.path}/old.apk').writeAsBytesSync(zip);
         return run(['--apk', 'old.apk', '--notes', 'x', ...extra]);
       }
@@ -1250,21 +1264,73 @@ supabase_app_distribution:
       };
       const leak =
           'old.apk carries a .env that holds SUPABASE_PUBLISHER_PASSWORD';
-      for (final deflate in [true, false]) {
+      for (final zip in [
+        zipOf(leaked),
+        zipOf(leaked, deflate: false),
+        zipOf(leaked, descriptor: true),
+      ]) {
         err.clear();
-        expect(await publishApk(leaked, deflate: deflate), 1);
+        expect(await publishApk(zip), 1);
         expect(err.toString(), contains(leak));
       }
+      // .env taken out of the assets since that build.
+      pubspec();
+      err.clear();
+      expect(await publishApk(zipOf(leaked)), 1);
+      expect(err.toString(), contains(leak));
       expect(fake.objects, isEmpty);
       // A dry run uploads nothing: it goes on, with a warning.
-      expect(await publishApk(leaked, extra: ['--dry-run']), 0);
+      expect(await publishApk(zipOf(leaked), extra: ['--dry-run']), 0);
       expect(err.toString(), contains('warning: old.apk carries a .env'));
 
       expect(
-        await publishApk({bundled: 'SUPABASE_ANON_KEY=anon\n'}),
+        await publishApk(zipOf({bundled: 'SUPABASE_ANON_KEY=anon\n'})),
         0,
         reason: '$err',
       );
+    });
+
+    test('refuses an APK whose zip directory it cannot read', () async {
+      pubspec();
+      final clean = zipOf({'AndroidManifest.xml': 'x', 'classes.dex': 'y'});
+      final end = clean.length - 22;
+      final size = ByteData.sublistView(
+        clean,
+      ).getUint32(end + 12, Endian.little);
+      Uint8List damaged(int field, int value) {
+        final zip = Uint8List.fromList(clean);
+        ByteData.sublistView(zip).setUint32(end + field, value, Endian.little);
+        return zip;
+      }
+
+      // A comment holding a decoy of the record: the real one states the
+      // comment's length.
+      final leaked = zipOf({bundled: 'SUPABASE_PUBLISHER_PASSWORD=pw\n'});
+      final decoy = ByteData(22)
+        ..setUint32(0, 0x06054b50, Endian.little)
+        ..setUint32(16, 0xffffffff, Endian.little);
+      final commented = Uint8List.fromList([
+        ...leaked,
+        ...decoy.buffer.asUint8List(),
+        ...[0, 0, 0, 0],
+      ]);
+      ByteData.sublistView(
+        commented,
+      ).setUint16(leaked.length - 2, 26, Endian.little);
+
+      const unreadable = 'its zip directory cannot be read';
+      for (final (zip, message) in [
+        (damaged(16, 0xffffffff), unreadable), // ZIP64
+        (damaged(16, clean.length), unreadable), // past the end
+        (damaged(12, size - 1), unreadable), // cut short
+        (commented, 'old.apk carries a .env'),
+      ]) {
+        File('${app.path}/old.apk').writeAsBytesSync(zip);
+        err.clear();
+        expect(await run(['--apk', 'old.apk', '--notes', 'x']), 1);
+        expect(err.toString(), contains(message));
+      }
+      expect(fake.objects, isEmpty);
     });
 
     test('publishes when .env is not an asset, or holds no password or '
