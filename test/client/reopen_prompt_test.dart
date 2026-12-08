@@ -81,6 +81,7 @@ void main() {
     Completer<ReleaseManifest?>? checking,
     bool askToReopen = true,
     UpdateTexts texts = const UpdateTexts(),
+    UpdateGateTheme? theme,
   }) async {
     // A fresh tree: the start of the app.
     await tester.pumpWidget(const SizedBox());
@@ -90,6 +91,7 @@ void main() {
           distribution: _Distribution(supabase, release, checking),
           askToReopen: askToReopen,
           texts: texts,
+          theme: theme,
           child: child!,
         ),
         home: const Scaffold(body: Text('app')),
@@ -115,6 +117,36 @@ void main() {
 
     await pump(tester);
     expect(find.text(_title), findsNothing);
+  });
+
+  testWidgets('sits above the banner, and below the minimal pill', (
+    tester,
+  ) async {
+    const release = ReleaseManifest(
+      semver: '1.1.0',
+      build: 8,
+      url: 'https://cdn.example.com/app.apk',
+      sha256: 'abc',
+    );
+    Rect prompt() => tester.getRect(
+      find.ancestor(of: find.text(_title), matching: find.byType(Material)),
+    );
+    for (final layout in UpdateBannerLayout.values) {
+      await pump(
+        tester,
+        release: release,
+        theme: UpdateGateTheme(layout: layout),
+      );
+      final update = tester.getRect(find.text('Update'));
+      if (layout == UpdateBannerLayout.minimal) {
+        // The pill floats above the prompt, clear of its buttons.
+        expect(update.bottom, lessThan(prompt().top));
+      } else {
+        expect(prompt().bottom, lessThanOrEqualTo(update.top));
+      }
+      expect(find.text('Allow').hitTestable(), findsOneWidget);
+      expect(find.text('Update').hitTestable(), findsOneWidget);
+    }
   });
 
   testWidgets('"Not now" is an answer too', (tester) async {

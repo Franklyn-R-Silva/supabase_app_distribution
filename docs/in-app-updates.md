@@ -59,7 +59,10 @@ foreground.
 
 - **Optional update**: a banner below the app with the version, size, notes,
   "Update" and "Not now". "Not now" hides it until a newer release or the next
-  start. While downloading, the banner shows the progress.
+  start. While downloading, the banner shows the progress. When the APK is
+  already downloaded ([in the background](#downloading-in-the-background)),
+  the banner says it is ready to install, and its button, "Install" (on the
+  required screen too), installs it at once.
 - **Required update**: when `release.isRequiredFor(installedBuild)` is true,
   that is, the installed build is below the release's `minSupportedBuild` (the
   publisher's `--mandatory` sets it), the app is replaced by a screen that
@@ -74,7 +77,8 @@ foreground.
   why, and "Try again".
 
 The built-in UI uses the app's Material theme, announces progress and
-failures to screen readers, and reflows with large text. To draw your own, see
+failures to screen readers, and reflows with large text. To change its look,
+see [Styling the built-in UI](#styling-the-built-in-ui); to draw your own, see
 [Your own UI](#your-own-ui).
 
 ### Texts
@@ -88,9 +92,11 @@ UpdateGate(
   distribution: updates,
   texts: UpdateTexts(
     available: (r) => 'New version ${r.semver}',
+    ready: (r) => 'Version ${r.semver} is ready',
     requiredTitle: 'Please update',
     requiredBody: (r) => 'Install version ${r.semver} to continue.',
-    update: 'Install',
+    update: 'Get it',
+    install: 'Install now',
     later: 'Later',
     downloading: (percent) =>
         percent == null ? 'Downloading…' : 'Downloading… $percent%',
@@ -103,10 +109,159 @@ UpdateGate(
         'over other apps", so it opens again by itself after an update.',
     reopenAllow: 'Allow',
     reopenLater: 'Later',
+    // The compact banner's line and the minimal pill's progress.
+    shortVersion: (r) => r.semver,
+    percent: (percent) => '$percent %',
   ),
   child: child!,
 )
 ```
+
+## Styling the built-in UI
+
+`UpdateGateTheme` changes the look of the built-in banner and blocking screen
+without touching the rest of the app. It is a `ThemeExtension`, so it is set
+once with the app's theme:
+
+```dart
+MaterialApp(
+  theme: ThemeData(
+    extensions: [
+      UpdateGateTheme(
+        bannerColor: const Color(0xFF0B3D2E),
+        bannerFailedColor: const Color(0xFF5C1A1A),
+        foregroundColor: Colors.white,
+        titleStyle: const TextStyle(fontWeight: FontWeight.w600),
+        bannerShape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        ),
+        bannerElevation: 4,
+        progressColor: const Color(0xFF3DDC97),
+        progressTrackColor: Colors.white24,
+        progressHeight: 6,
+        progressBorderRadius: BorderRadius.circular(3),
+        updateButtonStyle: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFF3DDC97),
+          foregroundColor: const Color(0xFF0B3D2E),
+        ),
+        laterButtonStyle: TextButton.styleFrom(foregroundColor: Colors.white),
+        transition: UpdateBannerTransition.slide,
+        animateProgress: true,
+      ),
+    ],
+  ),
+  builder: (context, child) => UpdateGate(distribution: updates, child: child!),
+)
+```
+
+Every field is optional, and one left `null` keeps today's look, taken from
+the app's `ColorScheme` and `TextTheme`. `UpdateGate(theme: ...)` styles one
+gate; its fields win over the ones in `ThemeData`, field by field.
+
+| Part | Fields |
+| --- | --- |
+| Banner | `bannerColor`, `bannerFailedColor`, `foregroundColor` (texts and icons), `bannerShape`, `bannerElevation`, `bannerPadding` |
+| Texts | `titleStyle`, `bodyStyle` (notes and progress), `errorStyle` |
+| Progress | `progressColor`, `progressTrackColor`, `progressHeight`, `progressBorderRadius` |
+| Buttons | `updateButtonStyle`, `laterButtonStyle` |
+| Blocking screen | `requiredBackgroundColor`, `requiredIcon`, `requiredIconColor`, `requiredIconSize`, `requiredTitleStyle`, `requiredBodyStyle` |
+| Motion | `transition`, `transitionDuration`, `transitionCurve`, `animateProgress` |
+| Layout | `layout`, `minimalAlignment`, `minimalMargin` |
+
+### Layouts
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/layouts.png" alt="The notes app four times: the standard banner styled dark green with rounded top corners and a thick green bar at 62%; the compact layout, one line reading 1.4.0 (31.1 MB) with Update and a close icon; the minimal layout, a floating pill reading Update with a close icon above the floating action button; and the same pill showing a progress ring at 62%" width="860">
+</p>
+
+- **`UpdateBannerLayout.standard`** (the default): the banner below the app,
+  with the version, the notes and two buttons.
+- **`compact`**: one line, 48 dp tall: the version, "Update" and a close icon
+  for "Not now". Tapping the version opens the notes under the line (the gate
+  sits above the app's navigator, so there is no bottom sheet). While
+  downloading, the progress is a thin line along the top edge, with the
+  percentage; a failure turns the line red and offers a retry icon.
+- **`minimal`**: a pill floating over the app, in no layout space, so the app
+  keeps all its padding. Tap it to update; tap its close icon, or long-press
+  it, for "Not now". While downloading it shows a progress ring. Place it with
+  `minimalAlignment` (`AlignmentDirectional.bottomEnd` by default) and
+  `minimalMargin` (16 by default). The pill sits above the app's navigator,
+  so it also covers the app's dialogs, bottom sheets and snack bars: keep it
+  clear of them, for example of a floating action button with
+  `minimalMargin: EdgeInsetsDirectional.only(end: 16, bottom: 88)`, or below
+  an app bar with `minimalAlignment: AlignmentDirectional.topEnd` and
+  `minimalMargin: EdgeInsetsDirectional.only(top: kToolbarHeight + 8, end: 16)`. With
+  `askToReopen`, the pill floats above its prompt, clear of the prompt's
+  buttons.
+
+Most fields apply to every layout, and each field's dartdoc says what it does
+in each one:
+
+- the compact and minimal layouts have no title, so `titleStyle` is for the
+  standard banner only;
+- the pill is itself the update button, in `foregroundColor`: it takes no
+  `updateButtonStyle`, and it shows no error text (`errorStyle`), it turns
+  `bannerFailedColor` and reads the error to screen readers;
+- `bannerShape`, `bannerElevation` and `bannerPadding` style the bar in the
+  standard and compact layouts and the pill in the minimal one (a stadium
+  with elevation 3 by default);
+- `progressHeight` and `progressBorderRadius` style the bar and the compact
+  line; the ring keeps its own 3 dp.
+
+The blocking screen of a required update fills the screen in every layout,
+because it has to block. The theme styles only the built-in UI: a banner from
+`bannerBuilder` always sits below the app and shows at once.
+
+The banner always sits at the bottom. At the top it would take the status
+bar's place from the app's `AppBar`, whose `AnnotatedRegion` sets the status
+bar icons, and the builders would need another safe area. For the top of the
+screen, use `minimal` with `minimalAlignment: AlignmentDirectional.topEnd`.
+
+### Motion
+
+`transition` brings the banner in and out: `slide`, `fade`, `size` or `none`
+(the default), over `transitionDuration` (250 ms) with `transitionCurve`
+(`Curves.easeOutCubic`). With a transition, the steps (idle, downloading,
+installing, failed) cross-fade too. `animateProgress: true` makes the
+progress glide from one value to the next instead of jumping. `slide` keeps
+the banner's shadow; `size` clips the banner while it grows, shadow included.
+
+When the system asks to remove animations (Android's "Remove animations",
+`MediaQuery.disableAnimations`), nothing moves.
+
+### Dark mode
+
+Put another `UpdateGateTheme` in `darkTheme`. When the app switches between
+the two, the colors, styles and sizes blend over the theme's animation, and a
+running download goes on.
+
+### Accessibility
+
+- **Contrast.** Custom colors can make text unreadable: keep a contrast of
+  at least 4.5:1 between `foregroundColor` and both `bannerColor` and
+  `bannerFailedColor`, and between each button's text and background. The
+  example above does.
+- **Tap targets.** Every button keeps its 48 × 48 dp tap target, the icons of
+  the compact layouts included; a button style keeps it unless it sets
+  `minimumSize` or `tapTargetSize`.
+- **Screen readers.** Progress and failures stay live regions in every layout.
+  The pill reads in full ("Version 1.4.0 is available (31.1 MB)", then
+  "Update"), and the compact version says whether its notes are open.
+- **Large text.** At 200% the compact line wraps to two lines instead of
+  cutting its buttons off.
+
+### Styling or your own UI
+
+The theme changes how the built-in UI looks: colors, fonts, shapes, the
+progress, the motion and the layout. When the banner has to hold something
+else, such as the app's own components, an image or another order of
+elements, draw it with the [builders](#your-own-ui). A builder can read the
+app's theme to stay consistent:
+`Theme.of(context).extension<UpdateGateTheme>()`.
+
+The [example](../example/lib/main.dart) has a styled variant
+(`--dart-define=STYLED=true`) and switches between the three layouts from its
+home screen.
 
 ## Your own UI
 
@@ -134,6 +289,7 @@ UpdateGate(
 | `error` | Why it failed, usually an `UpdateException`; set only when `failed` |
 | `update()` | Downloads and installs, or tries again after a failure; does nothing while downloading or installing |
 | `later()` | Hides the banner until a newer build or the next start; `null` for a required update and while downloading or installing |
+| `downloaded` | The APK is already downloaded, for example [in the background](#downloading-in-the-background): `update()` installs it without downloading it again |
 
 ```dart
 class MyUpdateBanner extends StatelessWidget {
@@ -247,7 +403,9 @@ next try (with an HTTP `Range` request; a server that ignores it sends the
 whole file again). Two calls at the same time, such as the UI and a
 background isolate, don't collide: the second one waits for the first,
 reporting its progress, then returns the same APK. A download whose app was
-killed is taken over at once on the next try.
+killed is taken over at once on the next try. `isDownloaded(release)` tells,
+without hashing the APK, whether `download` already saved it, for a "ready
+to install" label.
 
 A release published with `--split-per-abi` has one APK per ABI. `download`
 takes the first ABI of the device's `Build.SUPPORTED_ABIS`, its order of
@@ -290,6 +448,79 @@ When nothing is published yet, `checkForUpdate` returns `null`, not an error.
 A bucket that does not exist is an error. When the check fails but the last
 manifest read is required for the installed build, `checkForUpdate` returns
 that manifest instead of throwing, so a forced update holds offline.
+
+## Downloading in the background
+
+With a 50–100 MB APK, "Update" can mean a long wait on mobile data. The app
+can download updates ahead of time with
+[workmanager](https://pub.dev/packages/workmanager), on unmetered networks
+such as Wi-Fi; the next time it opens, `UpdateGate` says the update is ready, and "Update" installs
+it at once. This package does not depend on workmanager: the app adds it.
+
+```dart
+const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
+const supabaseKey = String.fromEnvironment('SUPABASE_KEY');
+
+// Runs in a background isolate: no Activity, and no Supabase.instance.
+@pragma('vm:entry-point')
+void downloadUpdates() {
+  Workmanager().executeTask((task, inputData) async {
+    // The client only builds the public URL of latest.json: no session.
+    final updates = SupabaseAppDistribution(
+      SupabaseClient(supabaseUrl, supabaseKey),
+    );
+    try {
+      final release = await updates.checkForUpdate();
+      if (release != null) await updates.download(release);
+      return true;
+    } on UpdateException catch (e) {
+      // false: WorkManager tries again later, with backoff. Retrying does
+      // not fix the other failures.
+      return e.failure != UpdateFailure.network;
+    }
+  });
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseKey);
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    await Workmanager().initialize(downloadUpdates);
+    await Workmanager().registerPeriodicTask(
+      'download-updates',
+      'download-updates',
+      frequency: const Duration(hours: 6),
+      constraints: Constraints(
+        networkType: NetworkType.unmetered,
+        requiresBatteryNotLow: true,
+        requiresStorageNotLow: true,
+      ),
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+    );
+  }
+  runApp(const MyApp());
+}
+```
+
+- **The constraints.** `unmetered` is a network not billed by use, usually
+  Wi-Fi; Android counts a phone's hotspot as metered. With the battery and
+  storage constraints, the job never costs the user data, a low battery or
+  the last free space.
+- **`keep`.** The app registers the job on every start, and `keep` leaves the
+  scheduled one alone. `replace` would restart its period each time, so an
+  app opened more often than every 6 hours would never run it. To change the
+  frequency or the constraints later, register under another name, or use
+  `ExistingPeriodicWorkPolicy.update`.
+- **Only the download.** The job never installs: Android may ask for a
+  confirmation, and a silent update would close the app under the user. A
+  required update still blocks the app; it only installs sooner.
+- **Next to `UpdateGate`.** `checkForUpdate` and `download` need no
+  Activity: the plugin answers them from the application context, which the
+  background engine has too. The job and the UI share one download (see
+  [Without the widget](#without-the-widget)), and an APK whose release was
+  replaced since fails the size and SHA-256 check and is downloaded again.
+  The cache keeps one APK at a time, and `checkForUpdate` deletes it once the
+  app is up to date.
 
 ## Android
 

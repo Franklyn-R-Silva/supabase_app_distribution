@@ -113,6 +113,57 @@ void main() {
     await recorder.finish();
   });
 
+  testWidgets('update layouts', (tester) async {
+    final styled = _FakeDistribution(_release());
+    final compact = _FakeDistribution(_release());
+    final minimal = _FakeDistribution(_release());
+    final ring = _FakeDistribution(_release());
+    // Clear of the sample app's floating action button.
+    const pill = UpdateGateTheme(
+      layout: UpdateBannerLayout.minimal,
+      minimalMargin: EdgeInsetsDirectional.only(end: 16, bottom: 88),
+    );
+    final recorder = await _Recorder.start(
+      tester,
+      'still_layouts',
+      const Size(1656, 872),
+      pixelRatio: 1.5,
+    );
+    await recorder.pumpApp(
+      _Showcase(
+        phones: {
+          'Styled': styled,
+          'Compact': compact,
+          'Minimal': minimal,
+          'Minimal, downloading': ring,
+        },
+        themes: {
+          'Styled': _brand,
+          'Compact': const UpdateGateTheme(layout: UpdateBannerLayout.compact),
+          'Minimal': pill,
+          'Minimal, downloading': pill,
+        },
+      ),
+    );
+    // The styled banner slides in.
+    await recorder.pumpFor(const Duration(milliseconds: 600));
+
+    for (final phone in [0, 3]) {
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(ValueKey(phone)),
+          matching: find.text('Update'),
+        ),
+      );
+    }
+    await tester.pump();
+    styled.onProgress!(62, 100);
+    ring.onProgress!(62, 100);
+    await recorder.pumpFor(const Duration(milliseconds: 600));
+    await recorder.shot();
+    await recorder.finish();
+  });
+
   testWidgets('publisher dry run', (tester) async {
     final output = (await tester.runAsync(_dryRun))!;
     final recorder = await _Recorder.start(
@@ -154,6 +205,30 @@ void main() {
 }
 
 const _phone = Size(360, 720);
+
+/// The styled variant of the example app: brand colors with white text (over
+/// 4.5:1), a thick rounded bar and a slide-in.
+final _brand = UpdateGateTheme(
+  bannerColor: const Color(0xFF0B3D2E),
+  bannerFailedColor: const Color(0xFF5C1A1A),
+  foregroundColor: Colors.white,
+  titleStyle: const TextStyle(fontWeight: FontWeight.w600),
+  bannerShape: const RoundedRectangleBorder(
+    borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+  ),
+  bannerElevation: 4,
+  progressColor: const Color(0xFF3DDC97),
+  progressTrackColor: Colors.white24,
+  progressHeight: 6,
+  progressBorderRadius: BorderRadius.circular(3),
+  updateButtonStyle: FilledButton.styleFrom(
+    backgroundColor: const Color(0xFF3DDC97),
+    foregroundColor: const Color(0xFF0B3D2E),
+  ),
+  laterButtonStyle: TextButton.styleFrom(foregroundColor: Colors.white),
+  transition: UpdateBannerTransition.slide,
+  animateProgress: true,
+);
 
 /// Runs the real publisher with `--dry-run` against an in-memory Storage that
 /// already holds release 1.3.2+11; returns what it printed.
@@ -233,6 +308,9 @@ class _FakeDistribution implements SupabaseAppDistribution {
   Future<int> installedBuild() async => 11;
 
   @override
+  Future<bool> isDownloaded(ReleaseManifest release) async => false;
+
+  @override
   Future<File> download(
     ReleaseManifest release, {
     void Function(int received, int total)? onProgress,
@@ -251,9 +329,10 @@ class _FakeDistribution implements SupabaseAppDistribution {
 
 /// A small notes app behind the gate.
 class _SampleApp extends StatelessWidget {
-  const _SampleApp({required this.distribution});
+  const _SampleApp({required this.distribution, this.theme});
 
   final SupabaseAppDistribution distribution;
+  final UpdateGateTheme? theme;
 
   static const _items = [
     ('Grocery list', 'Today', Icons.shopping_basket_outlined),
@@ -275,7 +354,7 @@ class _SampleApp extends StatelessWidget {
         splashFactory: InkRipple.splashFactory,
       ),
       builder: (context, child) =>
-          UpdateGate(distribution: distribution, child: child!),
+          UpdateGate(distribution: distribution, theme: theme, child: child!),
       home: Scaffold(
         appBar: AppBar(title: const Text('Notes')),
         body: ListView(
@@ -299,9 +378,12 @@ class _SampleApp extends StatelessWidget {
 
 /// Phones side by side, each with its own app and gate, and a caption.
 class _Showcase extends StatelessWidget {
-  const _Showcase({required this.phones});
+  const _Showcase({required this.phones, this.themes = const {}});
 
   final Map<String, SupabaseAppDistribution> phones;
+
+  /// The gate's theme of each phone, by caption.
+  final Map<String, UpdateGateTheme> themes;
 
   @override
   Widget build(BuildContext context) {
@@ -339,7 +421,10 @@ class _Showcase extends StatelessWidget {
                         ),
                       ],
                     ),
-                    child: _SampleApp(distribution: entries[i].value),
+                    child: _SampleApp(
+                      distribution: entries[i].value,
+                      theme: themes[entries[i].key],
+                    ),
                   ),
                   const SizedBox(height: 20),
                   Text(

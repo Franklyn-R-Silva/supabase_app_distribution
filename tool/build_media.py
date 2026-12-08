@@ -90,6 +90,7 @@ def build_still(scene: str, width: int, name: str) -> None:
 
 def main() -> None:
     build_still("still_states", 1656, "states")
+    build_still("still_layouts", 1656, "layouts")
     build_gif("update_flow", 360, "update-flow")
     build_gif("publish", 860, "publish")
 
