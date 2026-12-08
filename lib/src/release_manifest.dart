@@ -148,9 +148,10 @@ class ReleaseManifest {
   final String? signingCertSha256;
 
   /// The APK of each ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) when the
-  /// release was published with `--split-per-abi`, else empty. [url],
-  /// [sha256] and [sizeBytes] are then the `arm64-v8a` one, which apps older
-  /// than this field download.
+  /// release was published with `--split-per-abi`, else empty. In the
+  /// published manifest, [url], [sha256] and [sizeBytes] are then the
+  /// `arm64-v8a` one, which apps older than this field download; in the one
+  /// `checkForUpdate()` returns, they are the device's own.
   final Map<String, ({String url, String sha256, int sizeBytes})> apks;
 
   /// `semver+build`, as in pubspec.yaml.

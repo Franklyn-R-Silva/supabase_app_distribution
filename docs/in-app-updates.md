@@ -6,9 +6,8 @@ checks its size and SHA-256, and hands it to Android's installer.
 
 ## Setup
 
-```yaml
-dependencies:
-  supabase_app_distribution: ^0.1.0
+```sh
+flutter pub add supabase_app_distribution
 ```
 
 ```dart
@@ -89,7 +88,8 @@ often enough.
   installed build, the blocking screen shows anyway; "Update" then fails until
   there is a connection, and the next resume checks again. Clearing the app's
   cache, by hand or with a cleaner, keeps it; clearing the app's data forgets
-  it until the next successful check.
+  it until the next successful check. A check that finds nothing published,
+  such as after deleting `latest.json` to withdraw a release, forgets it too.
 - **Failures**: an automatic check that fails (no signal, server down) stays
   silent and is retried on the next resume, or after `checkEvery`. A failed
   download or install shows why, and "Try again".
@@ -422,7 +422,9 @@ next try (with an HTTP `Range` request; a server that ignores it sends the
 whole file again). Two calls at the same time, such as the UI and a
 background isolate, don't collide: the second one waits for the first,
 reporting its progress, then returns the same APK. A download whose app was
-killed is taken over at once on the next try. `isDownloaded(release)` tells,
+killed is taken over at once on the next try, and one stopped while the app
+lives (Back on the required screen, a background job Android stopped)
+within a minute. `isDownloaded(release)` tells,
 without hashing the APK, whether `download` already saved it, for a "ready
 to install" label.
 
@@ -493,9 +495,10 @@ void downloadUpdates() {
       if (release != null) await updates.download(release);
       return true;
     } on UpdateException catch (e) {
-      // false: WorkManager tries again later, with backoff. Retrying does
-      // not fix the other failures.
-      return e.failure != UpdateFailure.network;
+      // false: WorkManager tries again later, with backoff. A cut transfer
+      // (corrupted) downloads again; retrying does not fix the others.
+      return e.failure != UpdateFailure.network &&
+          e.failure != UpdateFailure.corrupted;
     }
   });
 }
