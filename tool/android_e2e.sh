@@ -11,7 +11,8 @@
 # reopen:       the same, with "Display over other apps" allowed: build 2
 #               opens by itself (and cancels the notification, so it is a
 #               leg of its own).
-# confirmation: below Android 12 the system installer's screen opens instead.
+# confirmation: below Android 12 the system installer's screen opens instead,
+#               for an app sent to the background only once it is back.
 #               Left unanswered, its session is dropped by the next run's
 #               install instead of keeping a second copy of the APK.
 set -euo pipefail
@@ -52,6 +53,7 @@ build_is_2() { has 'versionCode=2 ' "$(adb shell dumpsys package "$app")"; }
 notice_posted() { has "NotificationRecord.*pkg=$app " "$(adb shell dumpsys notification --noredact)"; }
 app_on_top() { has "ResumedActivity.*$app" "$(adb shell dumpsys activity activities)"; }
 installer_on_top() { has 'ResumedActivity.*packageinstaller' "$(adb shell dumpsys activity activities)"; }
+manifest_read() { has latest.json "$(cat "$root/requests.log")"; }
 # The app's active installer sessions, one "<id> committed|open" per line.
 sessions() {
   adb shell dumpsys package installs | awk -v app="$app" '
@@ -61,16 +63,17 @@ sessions() {
     active && /mCommitted=true/ { committed[id] = 1 }
     END { for (s in mine) print s, ((s in committed) ? "committed" : "open") }'
 }
+committed() { has committed "$(sessions)"; }
 # Only one session, committed, and not the first run's.
 second_alone() { [[ $(sessions) =~ ^([0-9]+)\ committed$ && ${BASH_REMATCH[1]} != "$first" ]]; }
 
-# Retries the command every 2 seconds for up to $1 seconds.
+# Retries the command every $poll seconds (2 by default) for up to $1 seconds.
 wait_for() {
   local deadline=$((SECONDS + $1))
   shift
   until "$@"; do
     ((SECONDS < deadline)) || return 1
-    sleep 2
+    sleep "${poll:-2}"
   done
 }
 
@@ -107,8 +110,17 @@ elif [[ $expect == reopen ]]; then
   wait_for 60 app_on_top || fail "The app did not open again after its update."
   echo "The app opened again by itself."
 else
-  wait_for 300 installer_on_top || fail "The system installer's confirmation did not open."
-  echo "The system installer's confirmation is open."
+  # Sent home as soon as it checks, so the confirmation arrives in the
+  # background, where Android 10+ blocks it without a word: the plugin keeps
+  # it until the app is back instead of answering that it opened.
+  poll=0.2 wait_for 120 manifest_read || fail "The app did not check for the update."
+  adb shell input keyevent 3 # HOME
+  wait_for 300 committed || fail "The app did not commit its installer session."
+  sleep 5
+  if installer_on_top; then fail "The confirmation opened over another app."; fi
+  adb shell am start -n "$app/.MainActivity"
+  wait_for 60 installer_on_top || fail "The system installer's confirmation did not open when the app came back."
+  echo "The system installer's confirmation opened once the app was back."
   # Unanswered, then the app killed: its committed session stays behind,
   # holding a copy of the APK, until the next install drops it.
   adb shell am force-stop "$app"
