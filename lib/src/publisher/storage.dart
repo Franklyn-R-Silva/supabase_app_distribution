@@ -15,7 +15,12 @@ const _apkType = 'application/vnd.android.package-archive';
 class Storage {
   /// A client for the project at [url] (no trailing slash) and [bucket],
   /// printing progress to [out].
-  Storage(this.url, this.bucket, this.out);
+  Storage(
+    this.url,
+    this.bucket,
+    this.out, {
+    this.timeout = const Duration(minutes: 2),
+  });
 
   /// The project URL, such as `https://abc.supabase.co`.
   final String url;
@@ -25,6 +30,12 @@ class Storage {
 
   /// Where progress goes.
   final StringSink out;
+
+  /// How long one request may go without an answer: sending it (one 6 MB
+  /// chunk at most, which needs about 400 kbit/s) up to its response headers,
+  /// then each part of the response body. A stalled connection fails after
+  /// it instead of holding the job until CI kills it.
+  final Duration timeout;
 
   final _client = HttpClient()..connectionTimeout = const Duration(seconds: 30);
 
@@ -36,8 +47,8 @@ class Storage {
   String publicUrl(String path) =>
       '$url/storage/v1/object/public/$bucket/$path';
 
-  /// Closes the connections.
-  void close() => _client.close();
+  /// Closes the connections, cutting any a timeout left hanging.
+  void close() => _client.close(force: true);
 
   /// Sends the service role [key] from now on: a secret key (`sb_secret_…`)
   /// on `apikey` only, since it is no JWT and Bearer refuses it; a legacy
@@ -68,7 +79,10 @@ class Storage {
         explainLoginRefusal(response.statusCode, body, email),
       );
     }
-    final token = (jsonDecode(body) as Map<String, Object?>)['access_token'];
+    final token = _decode(
+      body,
+      (json) => (json as Map<String, Object?>)['access_token'],
+    );
     if (token is! String || token.isEmpty) {
       throw const PublishException('Auth answered 200 without access_token.');
     }
@@ -100,19 +114,24 @@ class Storage {
   /// The text of a public object, or `null` when it does not exist.
   ///
   /// Reads through the same public URL the app polls, without credentials:
-  /// what is checked here is exactly what the devices see. With [signedIn],
-  /// through the authenticated endpoint instead: what the bucket holds now,
-  /// not a copy the CDN may serve for up to 60 s after it changed.
+  /// a bucket the devices cannot read fails here too. With [signedIn],
+  /// through the authenticated endpoint instead. Either way past the CDN:
+  /// what the bucket holds now, not a copy it may serve for up to 60 s after
+  /// it changed.
   Future<String?> readPublic(String path, {bool signedIn = false}) =>
       _net('reading $path', retry: true, () async {
-        // shortcut: the CDN may cache this endpoint per token too, which a
-        // fresh login never hits but the secret key could; read the object's
-        // eTag from the listing if that ever shows up.
-        final uri = Uri.parse(
-          signedIn
-              ? '$url/storage/v1/object/authenticated/$bucket/$path'
-              : publicUrl(path),
-        );
+        final uri =
+            Uri.parse(
+              signedIn
+                  ? '$url/storage/v1/object/authenticated/$bucket/$path'
+                  : publicUrl(path),
+            ).replace(
+              // Supabase's documented Smart CDN bypass: a new query is a new
+              // cache entry, fetched from the bucket.
+              queryParameters: {
+                'cacheNonce': '${DateTime.now().microsecondsSinceEpoch}',
+              },
+            );
         final response = await _open('GET', uri, {
           if (signedIn) ..._auth,
           // Objects are cached for 60 s: a proxy could answer with the
@@ -125,10 +144,11 @@ class Storage {
         // published yet".
         if (body.toLowerCase().contains('bucket not found')) {
           throw PublishException(
-            'The bucket "$bucket" was not found through its public URL: it is '
-            'missing, misspelled\nor not public. Check --bucket or `bucket:` '
-            'under `supabase_app_distribution:` in\npubspec.yaml, or run '
-            '`dart run supabase_app_distribution init`.',
+            'The bucket "$bucket" was not found'
+            '${signedIn ? '' : ' through its public URL'}: it is missing, '
+            'misspelled${signedIn ? '' : '\nor not public'}. Check --bucket or '
+            '`bucket:` under `supabase_app_distribution:` in\npubspec.yaml, '
+            'or run `dart run supabase_app_distribution init`.',
           );
         }
         if (_status(response.statusCode, body) == 404) return null;
@@ -191,7 +211,7 @@ class Storage {
     final text = await _read(response);
     if (response.statusCode >= 300) {
       throw PublishException(
-        explainHttpError(response.statusCode, text, size, bucket),
+        explainHttpError(response.statusCode, text, size, bucket, upload: true),
       );
     }
   });
@@ -217,7 +237,13 @@ class Storage {
         final createdBody = await _read(created);
         if (created.statusCode != 201) {
           throw PublishException(
-            explainHttpError(created.statusCode, createdBody, size, bucket),
+            explainHttpError(
+              created.statusCode,
+              createdBody,
+              size,
+              bucket,
+              upload: true,
+            ),
           );
         }
         final location = created.headers.value('location');
@@ -247,7 +273,13 @@ class Storage {
           final body = await _read(response);
           if (response.statusCode != 204) {
             throw PublishException(
-              explainHttpError(response.statusCode, body, end - offset, bucket),
+              explainHttpError(
+                response.statusCode,
+                body,
+                end - offset,
+                bucket,
+                upload: true,
+              ),
             );
           }
           final confirmed = int.tryParse(
@@ -322,7 +354,12 @@ class Storage {
             explainHttpError(response.statusCode, body, 0, bucket),
           );
         }
-        return (jsonDecode(body) as List<Object?>).cast<Map<String, Object?>>();
+        // Eager: a page of anything but objects fails here, not below.
+        return _decode(
+          body,
+          (json) =>
+              (json as List<Object?>).cast<Map<String, Object?>>().toList(),
+        );
       });
       for (final entry in page) {
         // Storage lists a folder as an entry without id.
@@ -355,7 +392,7 @@ class Storage {
           );
         }
         // RLS hides what it refuses: a denied delete is a 200 with fewer rows.
-        final deleted = (jsonDecode(body) as List<Object?>).length;
+        final deleted = _decode(body, (json) => (json as List<Object?>).length);
         if (deleted != paths.length) {
           throw PublishException(
             'Storage deleted $deleted of the ${paths.length} files of '
@@ -375,7 +412,10 @@ class Storage {
         );
         final body = await _read(response);
         if (response.statusCode == 200) {
-          return (jsonDecode(body) as Map<String, Object?>)['public'] == true;
+          return _decode(
+            body,
+            (json) => (json as Map<String, Object?>)['public'] == true,
+          );
         }
         if (_status(response.statusCode, body) == 404) return null;
         throw PublishException(
@@ -413,24 +453,53 @@ class Storage {
   ]) async {
     final request = await _client.openUrl(method, uri);
     headers.forEach(request.headers.set);
-    if (body is List<int>) {
-      request.contentLength = body.length;
-      request.add(body);
-    } else if (body is Stream<List<int>>) {
-      // Streamed with a fixed length: an APK of 100 MB is not loaded in RAM.
-      request.contentLength = length!;
-      await request.addStream(body);
-    } else {
-      request.contentLength = 0;
+    Future<HttpClientResponse> send() async {
+      if (body is List<int>) {
+        request.contentLength = body.length;
+        request.add(body);
+      } else if (body is Stream<List<int>>) {
+        // Streamed with a fixed length: an APK of 100 MB is not loaded in RAM.
+        request.contentLength = length!;
+        await request.addStream(body);
+      } else {
+        request.contentLength = 0;
+      }
+      return request.close();
     }
-    return request.close();
+
+    // Per request, not per upload: a TUS upload of 100 MB is many requests.
+    return send().timeout(
+      timeout,
+      onTimeout: () {
+        request.abort();
+        throw TimeoutException(null, timeout);
+      },
+    );
   }
 
-  static Future<String> _read(HttpClientResponse response) =>
-      response.transform(const Utf8Decoder(allowMalformed: true)).join();
+  Future<String> _read(HttpClientResponse response) => response
+      .timeout(timeout)
+      .transform(const Utf8Decoder(allowMalformed: true))
+      .join();
+
+  /// What [read] makes of the JSON [body], or an error quoting the body: a
+  /// proxy or captive portal may answer 200 with an HTML page.
+  T _decode<T>(String body, T Function(Object? json) read) {
+    try {
+      return read(jsonDecode(body));
+    } on Object catch (e) {
+      // FormatException: not JSON; TypeError: JSON of another shape.
+      if (e is! FormatException && e is! TypeError) rethrow;
+      throw PublishException(
+        '$url answered with something other than the JSON of Supabase (a '
+        'proxy in the way?):\n${cut(body)}',
+      );
+    }
+  }
 
   /// Runs [action], turning transport failures into an explanation. With
-  /// [retry], a TLS or socket failure is tried three times first.
+  /// [retry], a TLS or socket failure or a [timeout] is tried three times
+  /// first.
   ///
   /// Only transport failures are retried: a flaky TLS handshake used to cost
   /// a whole publish after minutes of build, while a wrong password or a 413
@@ -444,8 +513,12 @@ class Storage {
     for (var i = 1; ; i++) {
       try {
         return await action();
-      } on IOException catch (e) {
-        final transport = e is HandshakeException || e is SocketException;
+      } on Exception catch (e) {
+        if (e is! IOException && e is! TimeoutException) rethrow;
+        final transport =
+            e is HandshakeException ||
+            e is SocketException ||
+            e is TimeoutException;
         if (transport && retry && i < attempts) {
           out.writeln('  $what failed ($e); attempt ${i + 1} of $attempts');
           await Future<void>.delayed(Duration(seconds: 2 * i));
@@ -459,6 +532,10 @@ class Storage {
                 'with its own CA needs that CA installed in the system.',
           SocketException() ||
           HttpException() => 'Could not connect to $url while $what:\n$e',
+          TimeoutException() =>
+            '$url stopped answering while $what (nothing for '
+                '${timeout.inSeconds} s). Run again; if it keeps\nhappening, '
+                'check the network and any proxy in between.',
           _ => '$what failed: $e',
         });
       }
@@ -473,10 +550,29 @@ int _status(int http, String body) {
   return http == 400 && inner != null ? int.parse(inner[1]!) : http;
 }
 
-/// Explains an error status from Storage in terms of what to check.
-String explainHttpError(int status, String body, int size, String bucket) {
+/// Explains an error status from Storage in terms of what to check; with
+/// [upload], one for a file of the build being published.
+String explainHttpError(
+  int status,
+  String body,
+  int size,
+  String bucket, {
+  bool upload = false,
+}) {
   final mb = (size / 1024 / 1024).toStringAsFixed(1);
-  return switch (_status(status, body)) {
+  final real = _status(status, body);
+  // Only latest.json is uploaded with upsert, and the build number is above
+  // every build folder listed: a build's file that exists is a race. TUS may
+  // answer "400 Asset Already Exists", with no 409 inside.
+  if (upload &&
+      (real == 409 || body.toLowerCase().contains('already exists'))) {
+    return 'HTTP $real: the file already exists, and a published build is '
+        'never overwritten.\nAnother publish of the same build is running. '
+        'Run again once it ends, without\n--no-build or --apk: the build '
+        'number then goes above it. In CI, a `concurrency:`\ngroup runs one '
+        'publish at a time.\n${cut(body)}';
+  }
+  return switch (real) {
     // On self-hosted the cut can come from three places; the BODY says which:
     // nginx answers HTML, the storage API answers JSON.
     413 =>
@@ -501,13 +597,6 @@ String explainHttpError(int status, String body, int size, String bucket) {
       'HTTP $status: bucket `$bucket` not found in this project.\n'
           'Create it with `dart run supabase_app_distribution init`.\n'
           '${cut(body)}',
-    // Only latest.json is uploaded with upsert, and the build number is above
-    // every build folder listed: a build's file that exists is a race.
-    409 =>
-      'HTTP 409: the file already exists, and a published build is never '
-          'overwritten.\nAnother publish of the same build is running. Run '
-          'again once it ends: the build\nnumber then goes above it. In CI, a '
-          '`concurrency:` group runs one publish at a time.\n${cut(body)}',
     _ => 'HTTP $status from Storage.\n${cut(body)}',
   };
 }

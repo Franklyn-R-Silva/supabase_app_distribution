@@ -27,9 +27,13 @@ class FakeSupabase {
   String? deleteReply;
 
   /// What the public URL serves instead of the object, by key: a CDN that
-  /// has not caught up yet, or an upload the server did not keep whole.
+  /// has not caught up yet (a `cacheNonce` query gets past it), or an upload
+  /// the server did not keep whole.
   final stale = <String, List<int>>{};
   bool publisher = true;
+
+  /// A path that answers 200 with an HTML page, as a proxy may.
+  String? proxied;
   final _uploads =
       <({String key, String type, int length, BytesBuilder data})>[];
 
@@ -70,6 +74,7 @@ class FakeSupabase {
       return res.close();
     }
 
+    if (path == proxied) return reply(200, '<html><body>Hi!</body></html>');
     const public = '/storage/v1/object/public/';
     const object = '/storage/v1/object/';
     const tus = '/storage/v1/upload/resumable';
@@ -87,7 +92,8 @@ class FakeSupabase {
         return reply(200, '$publisher');
       case 'GET' when path.startsWith(public):
         final key = path.substring(public.length);
-        final data = stale[key] ?? objects[key];
+        final nonce = r.uri.queryParameters.containsKey('cacheNonce');
+        final data = (nonce ? null : stale[key]) ?? objects[key];
         if (data == null) return reply(400, notFound);
         if (r.headers.value('range') == 'bytes=0-0') {
           res
@@ -621,6 +627,82 @@ supabase_app_distribution:
     expect(fake.manifest('$base/latest.json').build, 15);
   });
 
+  test('reads latest.json past the CDN: a forced update published a moment '
+      'ago stays', () async {
+    const base = 'downloads_app/$folder';
+    publish(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 8,
+        url: 'u',
+        sha256: 's',
+        minSupportedBuild: 8,
+      ),
+    );
+    // The CDN still serves the release before that --mandatory one.
+    fake.stale['$base/latest.json'] = utf8.encode(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 7,
+        url: 'u',
+        sha256: 's',
+      ).encode(),
+    );
+    pubspec('name: shop\nversion: 1.0.0+9\n');
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    expect(fake.manifest('$base/latest.json').minSupportedBuild, 8);
+  });
+
+  test('without latest.json, the newest release.json keeps the signing pin '
+      'and the forced update', () async {
+    const base = 'downloads_app/$folder';
+    fake.objects['$base/1.0.0/5/release.json'] = utf8.encode(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 5,
+        url: 'u',
+        sha256: 's',
+        minSupportedBuild: 5,
+        signingCertSha256: keyA,
+      ).encode(),
+    );
+    // A publish that stopped before its release.json.
+    fake.objects['$base/1.0.0/6/app-release.apk'] = [1];
+    pubspec();
+
+    expect(await run(['--notes', 'x'], cert: keyB), 1);
+    expect(err.toString(), contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE'));
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    final latest = fake.manifest('$base/latest.json');
+    expect(latest.build, 7);
+    expect(latest.minSupportedBuild, 5);
+    expect(latest.signingCertSha256, keyA);
+  });
+
+  test('latest.json does not move when another publish took a build as high '
+      'under another semver', () async {
+    const base = 'downloads_app/$folder';
+    publish(
+      const ReleaseManifest(semver: '1.4.0', build: 7, url: 'u', sha256: 's'),
+    );
+    final latest = fake.objects['$base/latest.json'];
+    // The same build under another semver is no 409; a higher one would send
+    // the pointer back.
+    for (final rival in ['1.5.0/8', '1.4.1/9']) {
+      fake.objects.removeWhere((key, _) => !key.endsWith('latest.json'));
+      pubspec('name: shop\nversion: 1.4.1+8\n');
+      expect(
+        await run(
+          ['--notes', 'x'],
+          duringBuild: () => fake.objects['$base/$rival/app-release.apk'] = [1],
+        ),
+        1,
+      );
+      expect(err.toString(), contains('uploaded $rival while this one ran'));
+      expect(fake.objects['$base/latest.json'], latest);
+    }
+  });
+
   test('an APK or release.json that already exists stops the publish before '
       'latest.json', () async {
     const base = 'downloads_app/$folder';
@@ -832,6 +914,46 @@ supabase_app_distribution:
         "select id from auth.users where email = lower('me@example.com')",
       ),
     );
+    expect(builds, isEmpty);
+  });
+
+  test('a wrong secret key fails before the build', () async {
+    pubspec();
+    final env = {
+      'SUPABASE_URL': fake.url,
+      'SUPABASE_SERVICE_ROLE_KEY': 'rotated-key',
+    };
+    expect(await run(['--notes', 'x'], env: env), 1);
+    expect(
+      err.toString(),
+      allOf(
+        contains('Storage refused the request'),
+        contains('SUPABASE_SERVICE_ROLE_KEY'),
+      ),
+    );
+    expect(builds, isEmpty);
+
+    env['SUPABASE_SERVICE_ROLE_KEY'] = 'service-key';
+    expect(await run(['--notes', 'x'], env: env), 0, reason: '$err');
+  });
+
+  test('a 200 HTML answer to the sign-in or the listing stops with a '
+      'readable error', () async {
+    pubspec();
+    for (final path in [
+      '/auth/v1/token',
+      '/storage/v1/object/list/downloads_app',
+    ]) {
+      fake.proxied = path;
+      expect(await run(['--notes', 'x']), 1, reason: path);
+      expect(
+        err.toString(),
+        allOf(
+          contains('something other than the JSON of Supabase'),
+          contains('<html><body>Hi!</body></html>'),
+        ),
+      );
+    }
     expect(builds, isEmpty);
   });
 

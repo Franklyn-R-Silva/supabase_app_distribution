@@ -44,6 +44,25 @@ void main() {
       );
       expect(explainHttpError(500, 'boom', 1, 'b'), contains('HTTP 500'));
     });
+
+    test('an existing file is a duplicate only for an upload', () {
+      for (final (status, body) in [
+        (400, '{"statusCode":"409","error":"Duplicate"}'),
+        // The TUS create, with no 409 inside.
+        (400, 'Asset Already Exists'),
+      ]) {
+        expect(
+          explainHttpError(status, body, 1, 'b', upload: true),
+          contains('the file already exists'),
+          reason: body,
+        );
+      }
+      // Such as creating a bucket that exists.
+      expect(
+        explainHttpError(409, '{"error":"Duplicate"}', 0, 'b'),
+        allOf(contains('HTTP 409 from Storage'), isNot(contains('build'))),
+      );
+    });
   });
 
   group('explainApkCheck', () {
@@ -192,9 +211,57 @@ void main() {
         isA<PublishException>().having(
           (e) => e.message,
           'message',
-          contains('The bucket "bb" was not found'),
+          contains('The bucket "bb" was not found through its public URL'),
         ),
       ),
     );
+    await expectLater(
+      typo.readPublic('app/latest.json', signedIn: true),
+      throwsA(
+        isA<PublishException>().having(
+          (e) => e.message,
+          'message',
+          allOf(
+            contains('The bucket "bb" was not found: it is missing'),
+            isNot(contains('public')),
+          ),
+        ),
+      ),
+    );
+  });
+
+  test('a stalled server ends in a timeout error, not a hang', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var requests = 0;
+    server.listen((r) {
+      // The first never answers; the second sends its headers and part of
+      // the body, then nothing.
+      if (++requests == 2) {
+        r.response
+          ..write('[')
+          ..flush();
+      }
+    });
+    final storage = Storage(
+      'http://127.0.0.1:${server.port}',
+      'b',
+      StringBuffer(),
+      timeout: const Duration(milliseconds: 200),
+    );
+    addTearDown(storage.close);
+    for (var i = 0; i < 2; i++) {
+      await expectLater(
+        storage.uploadText('app/release.json', '{}', 'application/json'),
+        throwsA(
+          isA<PublishException>().having(
+            (e) => e.message,
+            'message',
+            contains('stopped answering while uploading app/release.json'),
+          ),
+        ),
+      );
+    }
+    expect(requests, 2);
   });
 }

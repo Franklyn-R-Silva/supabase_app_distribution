@@ -59,9 +59,11 @@ configuration file are required.
 In this order, and each step stops the publish when it fails:
 
 1. Reads `latest.json` of the app's folder through its public URL, the same
-   address the app polls (none yet means this is the first release).
-2. Signs in and checks the publisher rights, so a missing grant fails before
-   the build, not halfway through the upload.
+   address the app polls, with a `cacheNonce` query that gets past the CDN's
+   copy of up to 60 s (none yet means this is the first release).
+2. Signs in and checks the publisher rights (with the secret key, reads the
+   bucket once), so a missing grant or a wrong key fails before the build,
+   not halfway through the upload.
 3. Lists the app's build folders, settles the version (see below) and finds
    the release notes.
 4. Writes the new build number to `pubspec.yaml` if it changed, and builds:
@@ -77,7 +79,9 @@ In this order, and each step stops the publish when it fails:
    the publish stops, so a published APK is never replaced.
 7. Uploads `<folder>/<semver>/<build>/release.json`, then
    `<folder>/latest.json`: the same manifest, the pointer last, so devices
-   never see a release whose APK is not there.
+   never see a release whose APK is not there. Before moving the pointer it
+   lists the build folders again, and stops if another publish took a build
+   as high meanwhile.
 
 ## First install
 
@@ -227,9 +231,11 @@ never the semver: as text, `1.9.0` comes after `1.10.0`.
   or the build of `latest.json` if that is higher: not only the one
   `latest.json` points at. So the next build goes above a rolled-back build,
   above the builds of a deleted `latest.json`, and above a publish that
-  stopped after uploading. Listing the bucket needs the publisher's
-  credentials: a `--dry-run` with only `SUPABASE_URL` goes by `latest.json`
-  alone, and may show a lower number than the real run takes.
+  stopped after uploading. Without `latest.json`, the signing key and
+  `minSupportedBuild` come from the newest `release.json`. Listing the bucket
+  needs the publisher's credentials: a `--dry-run` with only `SUPABASE_URL`
+  goes by `latest.json` alone, and may show a lower number than the real run
+  takes.
 - The semver is yours to edit. A new build of the same semver gets a folder of
   its own; nothing already published is replaced.
 - With `--no-build` or `--apk` the APK already carries its version, so a stale
@@ -340,8 +346,9 @@ The settings come from environment variables, so a job needs no `.env`:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # One publish at a time: two at once would pick the same build number,
-    # and the second would stop with HTTP 409.
+    # One publish at a time: two at once can pick the same build number.
+    # Under one semver the second stops with HTTP 409; under two (1.4.1+8
+    # and 1.5.0+8) both upload, and the check before latest.json stops them.
     concurrency:
       group: supabase-app-distribution
       cancel-in-progress: false
@@ -424,9 +431,10 @@ build's folder is never overwritten; `prune` deletes it once it is old enough.
 - **HTTP 413**: the file hit a size limit: the bucket's file size limit, the
   storage API's `FILE_SIZE_LIMIT`, or `client_max_body_size` of a proxy in
   front of it. The error shows who answered (HTML is the proxy, JSON is the
-  storage API). APKs above 6 MB are uploaded in chunks, so only the bucket's
-  limit applies to their total size. On the Free plan, see
-  [One APK per ABI](#one-apk-per-abi).
+  storage API). APKs above 6 MB are uploaded in chunks, which gets them past
+  a proxy's limit per request, but the bucket's limit and the project's
+  (50 MB on the Free plan) still apply to their total size. On the Free plan,
+  see [One APK per ABI](#one-apk-per-abi).
 - **HTTP 401/403**: the publisher is not in `app_distribution_publishers`, the
   migration is not applied, or the secret key belongs to another project.
 - **Login refused because of the API key** ("Legacy API keys are disabled",
@@ -437,17 +445,26 @@ build's folder is never overwritten; `prune` deletes it once it is old enough.
   connection.
 - **"not a valid manifest"**: `latest.json` was edited by hand into something
   the apps cannot read either. In Supabase Studio, replace it with the last
-  good `<semver>/<build>/release.json`. Deleting it instead would publish the
-  next release without the published `minSupportedBuild` and signing key.
+  good `<semver>/<build>/release.json`. Deleting it instead leaves devices
+  without a release until the next publish, which then takes the
+  `minSupportedBuild` and signing key from the newest `release.json`.
 - **HTTP 409, "the file already exists"**: another publish of the same build
   is running, and a build's files are never overwritten. Nothing moved
-  `latest.json`; run again once the other publish ends. In CI, the
-  `concurrency:` group of [In CI](#in-ci) prevents it.
+  `latest.json`; run again once the other publish ends. The 409 needs the
+  same semver: two publishes of `1.4.1+8` and `1.5.0+8` upload to different
+  folders, and stop instead with "Another publish uploaded …" before moving
+  `latest.json`, as does a publish that a higher build overtook. In CI, the
+  `concurrency:` group of [In CI](#in-ci) prevents both.
 - **A publish that stopped halfway** (network, a cancelled job) after
   uploading the APK but before moving `latest.json`: devices stay on the
   previous release. Run it again: its build folder counts, so the new run
   takes the next build number instead of overwriting it. `prune` deletes the
   partial folder later.
+- **Run again** works by building again with a higher number. With
+  `--no-build` or `--apk` the APK already carries the old one and is refused,
+  so drop them, or set the next `+N` in `pubspec.yaml` and rebuild.
+- **"stopped answering"**: no answer for 2 minutes to one request, such as
+  a stalled connection; reads are tried three times first. Run again.
 
 Secrets are never printed: errors name the `.env` keys they found, not their
 values.
