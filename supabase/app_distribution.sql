@@ -85,9 +85,10 @@ grant select, insert, update, delete on table public.app_distribution_publishers
 -- Whether the signed-in user is a publisher. security definer so the policies
 -- can read the list, which the caller cannot; an empty search_path so nothing
 -- the caller creates can stand in for the names it uses.
--- The Security Advisor flags it (lint 0029): expected. Do not revoke EXECUTE,
--- its suggested fix: every signed-in Storage request, in every bucket, would
--- fail with "permission denied for function", as the policies call it.
+-- The Security Advisor flags it (lint 0029): expected, leave it. Revoking
+-- EXECUTE, the suggested fix, makes every signed-in Storage request, in every
+-- bucket, fail with "permission denied for function", as the policies call
+-- it; moving it out of public breaks the publisher's check.
 create or replace function public.app_distribution_is_publisher()
 returns boolean
 language sql
@@ -129,24 +130,55 @@ create policy "app_distribution: publishers delete"
   on storage.objects for delete to authenticated
   using (bucket_id = (select public.app_distribution_bucket()) and (select public.app_distribution_is_publisher()));
 
--- Policies add up, so a broader one the project already has, such as "any
--- signed-in user may upload", would open the bucket too. A restrictive policy
--- must pass as well as one of the others: in this bucket it passes for
--- publishers only, in any other bucket always.
-drop policy if exists "app_distribution: publishers only" on storage.objects;
-create policy "app_distribution: publishers only"
-  on storage.objects as restrictive for all to authenticated
+-- Policies add up, so a broader one the project already has, such as "anyone
+-- may upload", would open the bucket too. A restrictive policy must pass as
+-- well as one of the others: in this bucket the ones below pass for
+-- publishers only, in any other bucket always. Writes only: reads through the
+-- API keep following the project's policies, as an older checker may download
+-- from this bucket as a signed-in user.
+drop policy if exists "app_distribution: only publishers upload" on storage.objects;
+create policy "app_distribution: only publishers upload"
+  on storage.objects as restrictive for insert to authenticated
+  with check (bucket_id <> (select public.app_distribution_bucket()) or (select public.app_distribution_is_publisher()));
+
+drop policy if exists "app_distribution: only publishers overwrite" on storage.objects;
+create policy "app_distribution: only publishers overwrite"
+  on storage.objects as restrictive for update to authenticated
   using (bucket_id <> (select public.app_distribution_bucket()) or (select public.app_distribution_is_publisher()))
   with check (bucket_id <> (select public.app_distribution_bucket()) or (select public.app_distribution_is_publisher()));
+
+drop policy if exists "app_distribution: only publishers delete" on storage.objects;
+create policy "app_distribution: only publishers delete"
+  on storage.objects as restrictive for delete to authenticated
+  using (bucket_id <> (select public.app_distribution_bucket()) or (select public.app_distribution_is_publisher()));
+
+-- anon, the key every APK ships with, is never a publisher.
+drop policy if exists "app_distribution: no anon upload" on storage.objects;
+create policy "app_distribution: no anon upload"
+  on storage.objects as restrictive for insert to anon
+  with check (bucket_id <> (select public.app_distribution_bucket()));
+
+drop policy if exists "app_distribution: no anon overwrite" on storage.objects;
+create policy "app_distribution: no anon overwrite"
+  on storage.objects as restrictive for update to anon
+  using (bucket_id <> (select public.app_distribution_bucket()))
+  with check (bucket_id <> (select public.app_distribution_bucket()));
+
+drop policy if exists "app_distribution: no anon delete" on storage.objects;
+create policy "app_distribution: no anon delete"
+  on storage.objects as restrictive for delete to anon
+  using (bucket_id <> (select public.app_distribution_bucket()));
 
 -- =============================================================================
 -- Who may call what
 -- =============================================================================
 
--- The policies run these as the signed-in caller, so authenticated needs
--- them; anon writes nothing, so it does not. Revoked from the roles by name
+-- The policies run these as the caller: authenticated needs both, anon only
+-- the bucket's name (it is never a publisher, and a security definer function
+-- anon can call is one more advisor warning). Revoked from the roles by name
 -- too, as older projects grant execute on new functions to each by default.
 revoke all on function public.app_distribution_bucket(), public.app_distribution_is_publisher()
   from public, anon, authenticated, service_role;
 grant execute on function public.app_distribution_bucket(), public.app_distribution_is_publisher()
   to authenticated;
+grant execute on function public.app_distribution_bucket() to anon;

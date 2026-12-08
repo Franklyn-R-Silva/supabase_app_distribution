@@ -167,17 +167,21 @@ begin
   assert (select count(*) from pg_policies where tablename = 'app_distribution_publishers') = 0,
          'no policy on publishers';
   assert (select string_agg(policyname || ':' || cmd || ':' || array_to_string(roles, ','), ' ' order by policyname)
-            from pg_policies where schemaname = 'storage' and tablename = 'objects')
+            from pg_policies where schemaname = 'storage' and tablename = 'objects' and permissive = 'PERMISSIVE')
          = 'app_distribution: publishers delete:DELETE:authenticated '
            'app_distribution: publishers list:SELECT:authenticated '
-           'app_distribution: publishers only:ALL:authenticated '
            'app_distribution: publishers overwrite:UPDATE:authenticated '
            'app_distribution: publishers upload:INSERT:authenticated',
-         'five policies on storage.objects, for authenticated, no duplicates';
-  assert (select string_agg(policyname, ' ') from pg_policies
-           where schemaname = 'storage' and tablename = 'objects' and permissive = 'RESTRICTIVE')
-         = 'app_distribution: publishers only',
-         'one of them restrictive';
+         'four permissive policies on storage.objects, for authenticated, no duplicates';
+  assert (select string_agg(policyname || ':' || cmd || ':' || array_to_string(roles, ','), ' ' order by policyname)
+            from pg_policies where schemaname = 'storage' and tablename = 'objects' and permissive = 'RESTRICTIVE')
+         = 'app_distribution: no anon delete:DELETE:anon '
+           'app_distribution: no anon overwrite:UPDATE:anon '
+           'app_distribution: no anon upload:INSERT:anon '
+           'app_distribution: only publishers delete:DELETE:authenticated '
+           'app_distribution: only publishers overwrite:UPDATE:authenticated '
+           'app_distribution: only publishers upload:INSERT:authenticated',
+         'six restrictive ones, on writes only, no duplicates';
   assert (select prosecdef and 'search_path=""' = any (proconfig) from pg_proc
            where oid = 'public.app_distribution_is_publisher()'::regprocedure),
          'app_distribution_is_publisher is security definer with an empty search_path';
@@ -188,8 +192,8 @@ begin
          and has_function_privilege('authenticated', 'public.app_distribution_bucket()', 'execute'),
          'authenticated may call both, as the policies do';
   assert not has_function_privilege('anon', 'public.app_distribution_is_publisher()', 'execute')
-         and not has_function_privilege('anon', 'public.app_distribution_bucket()', 'execute'),
-         'anon may call neither';
+         and has_function_privilege('anon', 'public.app_distribution_bucket()', 'execute'),
+         'anon may call only app_distribution_bucket, as its policies do';
   assert not has_table_privilege('anon', 'public.app_distribution_publishers', v_all)
          and not has_table_privilege('authenticated', 'public.app_distribution_publishers', v_all),
          'anon and authenticated have no privilege on publishers';
@@ -311,13 +315,26 @@ begin
 end
 $$;
 
--- UPDATE, DELETE and upsert apply the select policies too: while only
--- publishers see the bucket, a broken update or delete policy goes unnoticed.
--- So the permissive policies are tested on their own, with the restrictive
--- one dropped and everything readable, then all of it rolled back.
-\echo '== with everything readable, other users still cannot overwrite or delete'
+-- The restrictive policies would hide a broken permissive one, so these are
+-- tested on their own too, then all of it is rolled back. UPDATE, DELETE and
+-- upsert apply the select policies as well: while only publishers see the
+-- bucket, a broken update or delete policy goes unnoticed, hence everything
+-- readable for the second part.
+\echo '== without the restrictive policies, other users still cannot list, write, overwrite or delete'
 begin;
-drop policy "app_distribution: publishers only" on storage.objects;
+drop policy "app_distribution: only publishers upload" on storage.objects;
+drop policy "app_distribution: only publishers overwrite" on storage.objects;
+drop policy "app_distribution: only publishers delete" on storage.objects;
+do $$
+begin
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  assert not exists (select from storage.objects where bucket_id = test.bucket()), 'bob lists nothing';
+  perform test.expect_error(
+    format($q$insert into storage.objects (bucket_id, name) values (%L, 'com.example.app/9.9.9/app-release.apk')$q$, test.bucket()),
+    '42501');
+  perform test.act_as('postgres');
+end
+$$;
 create policy "test: signed-in users read" on storage.objects for select to authenticated using (true);
 do $$
 begin
@@ -333,25 +350,29 @@ end
 $$;
 rollback;
 
-\echo '== a broad policy the project already has does not open the bucket'
+\echo '== a broad policy the project already has does not open the bucket to writes'
 begin;
-create policy "test: signed-in users do anything" on storage.objects for all to authenticated
-  using (true) with check (true);
+create policy "test: anyone does anything" on storage.objects for all to public using (true) with check (true);
 do $$
+declare
+  v_as record;
 begin
-  perform test.act_as('authenticated', md5('bob')::uuid);
-  perform test.expect_error(
-    format($q$insert into storage.objects (bucket_id, name) values (%L, 'com.example.app/9.9.9/app-release.apk')$q$, test.bucket()),
-    '42501');
-  perform test.expect_error(format($q$select test.upsert(%L, 'com.example.app/latest.json')$q$, test.bucket()), '42501');
-  assert not exists (select from storage.objects where bucket_id = test.bucket()), 'bob lists nothing';
-  assert test.rows(format($q$update storage.objects set owner_id = 'evil' where bucket_id = %L$q$, test.bucket())) = 0,
-         'bob overwrites nothing';
-  assert test.rows(format('delete from storage.objects where bucket_id = %L', test.bucket())) = 0,
-         'bob deletes nothing';
-  -- Other buckets keep what the broad policy allows.
-  insert into storage.objects (bucket_id, name) values ('avatars', 'bob.png');
-  perform test.act_as('postgres');
+  for v_as in select * from (values ('authenticated', md5('bob')::uuid), ('anon', null)) v(role, user_id) loop
+    perform test.act_as(v_as.role, v_as.user_id);
+    perform test.expect_error(
+      format($q$insert into storage.objects (bucket_id, name) values (%L, 'com.example.app/9.9.9/app-release.apk')$q$, test.bucket()),
+      '42501');
+    perform test.expect_error(format($q$select test.upsert(%L, 'com.example.app/latest.json')$q$, test.bucket()), '42501');
+    -- Reads follow the project's policies: an older checker may read this way.
+    assert exists (select from storage.objects where bucket_id = test.bucket()), format('%s reads the bucket', v_as.role);
+    assert test.rows(format($q$update storage.objects set owner_id = 'evil' where bucket_id = %L$q$, test.bucket())) = 0,
+           format('%s overwrites nothing', v_as.role);
+    assert test.rows(format('delete from storage.objects where bucket_id = %L', test.bucket())) = 0,
+           format('%s deletes nothing', v_as.role);
+    -- Other buckets keep what the broad policy allows.
+    insert into storage.objects (bucket_id, name) values ('avatars', v_as.role || '.png');
+    perform test.act_as('postgres');
+  end loop;
 end
 $$;
 rollback;

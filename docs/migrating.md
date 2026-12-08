@@ -73,11 +73,11 @@ cannot read.** If its manifest has another format, the two must not share a
   folder under the rule above (see below). Two warnings:
   - The SQL makes the bucket public. If it holds anything private today,
     use a new bucket.
-  - The SQL shuts this bucket to every signed-in user who is not a
-    publisher, whatever your other policies allow, so anything else that
-    writes here as a user must be added to the publishers. A broad policy
-    for `anon` or `public`, such as "anyone may upload", still lets anyone
-    write here.
+  - The SQL shuts this bucket to writes by anyone who is not a publisher,
+    whatever your other policies allow, so anything else that uploads,
+    overwrites or deletes here must be added to the publishers. Reads still
+    follow your policies: an old checker that downloads as a signed-in user
+    keeps working.
     [Supabase setup](supabase-setup.md#other-policies-on-storageobjects)
     shows how to list them.
 
