@@ -1,0 +1,563 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_app_distribution/src/publisher/apk.dart';
+import 'package:supabase_app_distribution/src/publisher/cli.dart';
+import 'package:supabase_app_distribution/src/publisher/project.dart';
+import 'package:supabase_app_distribution/src/publisher/storage.dart';
+import 'package:supabase_app_distribution/src/release_manifest.dart';
+
+/// Storage, Auth and the publisher RPC of a Supabase project, in memory.
+class FakeSupabase {
+  late final HttpServer _server;
+
+  /// Objects by `<bucket>/<path>`.
+  final objects = <String, List<int>>{};
+  final contentTypes = <String, String>{};
+  final buckets = <String, bool>{};
+  final log = <String>[];
+  bool publisher = true;
+  final _uploads =
+      <({String key, String type, int length, BytesBuilder data})>[];
+
+  String get url => 'http://127.0.0.1:${_server.port}';
+
+  static Future<FakeSupabase> start() async {
+    final fake = FakeSupabase();
+    fake._server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    fake._server.listen(fake._handle);
+    return fake;
+  }
+
+  Future<void> close() => _server.close(force: true);
+
+  ReleaseManifest manifest(String key) =>
+      ReleaseManifest.decode(utf8.decode(objects[key]!));
+
+  Future<void> _handle(HttpRequest r) async {
+    final body = (await r.fold<BytesBuilder>(
+      BytesBuilder(),
+      (b, d) => b..add(d),
+    )).takeBytes();
+    final path = r.uri.path;
+    final res = r.response;
+    final authorized = [
+      'Bearer user-token',
+      'Bearer service-key',
+    ].contains(r.headers.value('authorization'));
+    log.add('${r.method} $path');
+    Future<void> reply(
+      int status, [
+      String text = '',
+      Map<String, String> headers = const {},
+    ]) {
+      res.statusCode = status;
+      headers.forEach(res.headers.set);
+      res.write(text);
+      return res.close();
+    }
+
+    const public = '/storage/v1/object/public/';
+    const object = '/storage/v1/object/';
+    const tus = '/storage/v1/upload/resumable';
+    const notFound = '{"statusCode":"404","error":"not_found"}';
+    switch (r.method) {
+      case 'POST' when path == '/auth/v1/token':
+        final login = jsonDecode(utf8.decode(body)) as Map<String, Object?>;
+        return login['password'] == 'pw' && r.headers.value('apikey') == 'anon'
+            ? reply(200, '{"access_token":"user-token"}')
+            : reply(400, '{"error":"invalid_grant"}');
+      case 'POST' when path == '/rest/v1/rpc/app_distribution_is_publisher':
+        return reply(200, '$publisher');
+      case 'GET' when path.startsWith(public):
+        final data = objects[path.substring(public.length)];
+        if (data == null) return reply(400, notFound);
+        if (r.headers.value('range') == 'bytes=0-0') {
+          res
+            ..statusCode = 206
+            ..headers.set('content-range', 'bytes 0-0/${data.length}')
+            ..add(data.sublist(0, 1));
+          return res.close();
+        }
+        res.add(data);
+        return res.close();
+      case 'POST' when path.startsWith(object) && authorized:
+        final key = path.substring(object.length);
+        objects[key] = body;
+        contentTypes[key] = r.headers.value('content-type')!;
+        return reply(200, '{"Key":"$key"}');
+      case 'POST' when path == tus && authorized:
+        final meta = {
+          for (final pair in r.headers.value('upload-metadata')!.split(','))
+            pair.split(' ').first: utf8.decode(
+              base64.decode(pair.split(' ').last),
+            ),
+        };
+        _uploads.add((
+          key: '${meta['bucketName']}/${meta['objectName']}',
+          type: meta['contentType']!,
+          length: int.parse(r.headers.value('upload-length')!),
+          data: BytesBuilder(),
+        ));
+        // Relative, as some servers answer.
+        return reply(201, '', {'location': '$tus/${_uploads.length - 1}'});
+      case 'PATCH' when path.startsWith('$tus/') && authorized:
+        final upload = _uploads[int.parse(path.split('/').last)];
+        expect(r.headers.value('upload-offset'), '${upload.data.length}');
+        upload.data.add(body);
+        if (upload.data.length == upload.length) {
+          objects[upload.key] = upload.data.toBytes();
+          contentTypes[upload.key] = upload.type;
+        }
+        return reply(204, '', {'upload-offset': '${upload.data.length}'});
+      case 'GET' when path.startsWith('/storage/v1/bucket/') && authorized:
+        final isPublic = buckets[path.split('/').last];
+        return isPublic == null
+            ? reply(400, notFound)
+            : reply(200, jsonEncode({'public': isPublic}));
+      case 'POST' when path == '/storage/v1/bucket' && authorized:
+        final bucket = jsonDecode(utf8.decode(body)) as Map<String, Object?>;
+        expect(bucket['allowed_mime_types'], [apkType, 'application/json']);
+        buckets[bucket['id']! as String] = bucket['public'] == true;
+        return reply(200, '{}');
+    }
+    return reply(400, '{"statusCode":"403","error":"Unauthorized"}');
+  }
+}
+
+const keyA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const keyB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const folder = 'com.example.shop';
+const apkType = 'application/vnd.android.package-archive';
+
+void main() {
+  late FakeSupabase fake;
+  late Directory app;
+  late StringBuffer out;
+  late StringBuffer err;
+  late List<String> builds;
+
+  setUp(() async {
+    fake = await FakeSupabase.start();
+    app = Directory.systemTemp.createTempSync('app_');
+    File('${app.path}/android/app/build.gradle.kts')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('defaultConfig {\n  applicationId = "$folder"\n}\n');
+    out = StringBuffer();
+    err = StringBuffer();
+    builds = [];
+  });
+
+  tearDown(() async {
+    await fake.close();
+    app.deleteSync(recursive: true);
+  });
+
+  String pubspec([String text = 'name: shop\nversion: 1.0.0+3\n']) {
+    final file = File('${app.path}/pubspec.yaml');
+    if (text.isNotEmpty) file.writeAsStringSync(text);
+    return file.readAsStringSync();
+  }
+
+  void publish(ReleaseManifest manifest) =>
+      fake.objects['downloads_app/$folder/latest.json'] = utf8.encode(
+        manifest.encode(),
+      );
+
+  Future<int> run(
+    List<String> args, {
+    Map<String, String>? env,
+    String cert = keyA,
+    int apkBytes = 1000,
+    String apkPath = defaultApkPath,
+    int? versionCode,
+    String package = folder,
+    bool aapt2 = true,
+  }) => Publisher(
+    root: app.path,
+    environment:
+        env ??
+        {
+          'SUPABASE_URL': '${fake.url}/',
+          'SUPABASE_ANON_KEY': 'anon',
+          'SUPABASE_PUBLISHER_EMAIL': 'me@example.com',
+          'SUPABASE_PUBLISHER_PASSWORD': 'pw',
+        },
+    out: out,
+    err: err,
+    runCommand: (executable, arguments) async {
+      builds.add([executable, ...arguments].join(' '));
+      File('${app.path}/$apkPath')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(List.filled(apkBytes, 7));
+      return 0;
+    },
+    signingCert: (_) async => cert,
+    // By default the APK carries the version pubspec.yaml has when it is read,
+    // as a real build does.
+    apkBadging: (_) async => aapt2
+        ? (
+            package: package,
+            versionCode: versionCode ?? readPubspecVersion(pubspec('')).build!,
+          )
+        : throw const BuildToolUnavailable('aapt2 not found.'),
+  ).run(args);
+
+  test('first publish: builds, uploads the APK, then release.json, then '
+      'latest.json', () async {
+    pubspec();
+    expect(await run(['--notes', '- First']), 0, reason: '$err');
+
+    expect(builds, ['flutter build apk --release']);
+    const base = 'downloads_app/$folder';
+    final latest = fake.manifest('$base/latest.json');
+    expect(
+      utf8.decode(fake.objects['$base/1.0.0/3/release.json']!),
+      latest.encode(),
+    );
+    expect(latest.version, '1.0.0+3');
+    expect(latest.notes, '- First');
+    expect(latest.sizeBytes, 1000);
+    expect(latest.sha256, '${sha256.convert(List.filled(1000, 7))}');
+    expect(latest.signingCertSha256, keyA);
+    expect(latest.minSupportedBuild, isNull);
+    expect(
+      latest.url,
+      '${fake.url}/storage/v1/object/public/$base/1.0.0/3/app-release.apk',
+    );
+    expect(fake.contentTypes, {
+      '$base/1.0.0/3/app-release.apk': apkType,
+      '$base/1.0.0/3/release.json': 'application/json',
+      '$base/latest.json': 'application/json',
+    });
+    final uploads = fake.log.where(
+      (l) => l.startsWith('POST /storage/v1/object/'),
+    );
+    expect(uploads, [
+      'POST /storage/v1/object/$base/1.0.0/3/app-release.apk',
+      'POST /storage/v1/object/$base/1.0.0/3/release.json',
+      'POST /storage/v1/object/$base/latest.json',
+    ]);
+    // The pointer moves only after the APK was read back.
+    expect(
+      fake.log.indexOf(
+        'GET /storage/v1/object/public/$base/1.0.0/3/app-release.apk',
+      ),
+      lessThan(fake.log.indexOf('POST /storage/v1/object/$base/latest.json')),
+    );
+    expect(pubspec(''), 'name: shop\nversion: 1.0.0+3\n');
+  });
+
+  test('raises the build above the published one and keeps the signing pin '
+      'and the forced update', () async {
+    publish(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 7,
+        url: 'u',
+        sha256: 's',
+        minSupportedBuild: 5,
+        signingCertSha256: keyA,
+      ),
+    );
+    pubspec('name: shop\nversion: 1.1.0+7 # keep\n');
+    File(
+      '${app.path}/CHANGELOG.md',
+    ).writeAsStringSync('## 1.1.0\n\n- Faster\n\n## 1.0.0\n\n- Old\n');
+
+    expect(await run(['--min-build', '4']), 0, reason: '$err');
+
+    expect(pubspec(''), 'name: shop\nversion: 1.1.0+8 # keep\n');
+    final latest = fake.manifest('downloads_app/$folder/latest.json');
+    expect(latest.version, '1.1.0+8');
+    expect(latest.notes, '- Faster');
+    expect(latest.minSupportedBuild, 5);
+    expect(out.toString(), contains('minSupportedBuild stays at 5'));
+  });
+
+  test('--mandatory makes every older build update', () async {
+    publish(
+      const ReleaseManifest(semver: '1.0.0', build: 2, url: 'u', sha256: 's'),
+    );
+    pubspec('name: shop\nversion: 1.0.1+3\n');
+    expect(await run(['--mandatory', '--notes', 'x']), 0, reason: '$err');
+    expect(
+      fake.manifest('downloads_app/$folder/latest.json').minSupportedBuild,
+      3,
+    );
+  });
+
+  test('uploads a large APK in 6 MB TUS chunks', () async {
+    pubspec();
+    expect(
+      await run(['--notes', 'x'], apkBytes: tusChunkSize + 1000),
+      0,
+      reason: '$err',
+    );
+    const key = 'downloads_app/$folder/1.0.0/3/app-release.apk';
+    expect(fake.objects[key]!.length, tusChunkSize + 1000);
+    expect(fake.contentTypes[key], apkType);
+    expect(fake.log.where((l) => l.startsWith('PATCH')), hasLength(2));
+  });
+
+  test('--dry-run checks everything without credentials and changes '
+      'nothing', () async {
+    publish(
+      const ReleaseManifest(semver: '1.0.0', build: 7, url: 'u', sha256: 's'),
+    );
+    pubspec('name: shop\nversion: 1.0.0+7\n');
+    File('${app.path}/$defaultApkPath')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([1, 2, 3]);
+
+    expect(
+      await run(['--dry-run', '--notes', 'x'], env: {'SUPABASE_URL': fake.url}),
+      0,
+      reason: '$err',
+    );
+
+    expect(builds, isEmpty);
+    expect(pubspec(''), 'name: shop\nversion: 1.0.0+7\n');
+    expect(fake.log, [
+      'GET /storage/v1/object/public/downloads_app/$folder/latest.json',
+    ]);
+    expect(
+      out.toString(),
+      allOf(
+        contains('Would set the pubspec.yaml version to 1.0.0+8'),
+        contains('Would run: flutter build apk --release'),
+        contains('"build": 8'),
+        contains('nothing was built, edited or uploaded'),
+      ),
+    );
+  });
+
+  test('refuses an APK signed with another key unless told to', () async {
+    publish(
+      const ReleaseManifest(
+        semver: '1.0.0',
+        build: 7,
+        url: 'u',
+        sha256: 's',
+        signingCertSha256: keyA,
+      ),
+    );
+    pubspec('name: shop\nversion: 1.1.0+8\n');
+
+    expect(await run(['--notes', 'x'], cert: keyB), 1);
+    expect(err.toString(), contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE'));
+    expect(fake.objects.keys, ['downloads_app/$folder/latest.json']);
+
+    expect(
+      await run(['--notes', 'x', '--allow-new-signing-key'], cert: keyB),
+      0,
+      reason: '$err',
+    );
+    expect(
+      fake.manifest('downloads_app/$folder/latest.json').signingCertSha256,
+      keyB,
+    );
+  });
+
+  test('a new build of the same version never touches the published '
+      'one', () async {
+    const old = 'downloads_app/$folder/1.4.0/12';
+    final before = {
+      '$old/app-release.apk': [1, 2, 3],
+      '$old/release.json': utf8.encode('{"build": 12}'),
+    };
+    fake.objects.addAll(before);
+    publish(
+      const ReleaseManifest(
+        semver: '1.4.0',
+        build: 12,
+        url: 'u',
+        sha256: 's',
+        signingCertSha256: keyA,
+      ),
+    );
+    pubspec('name: shop\nversion: 1.4.0+12\n');
+
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+
+    for (final MapEntry(:key, :value) in before.entries) {
+      expect(fake.objects[key], value);
+    }
+    expect(fake.log.where((l) => l.contains('/1.4.0/12/')), isEmpty);
+    expect(
+      fake.manifest('downloads_app/$folder/latest.json').url,
+      endsWith('/downloads_app/$folder/1.4.0/13/app-release.apk'),
+    );
+  });
+
+  test('refuses an APK whose versionCode is not the build published', () async {
+    publish(
+      const ReleaseManifest(semver: '1.4.0', build: 12, url: 'u', sha256: 's'),
+    );
+    pubspec('name: shop\nversion: 1.4.0+13\n');
+    File('${app.path}/old.apk').writeAsBytesSync([1]);
+
+    expect(await run(['--apk', 'old.apk', '--notes', 'x'], versionCode: 12), 1);
+    expect(
+      err.toString(),
+      allOf(contains('versionCode 12'), contains('build 13')),
+    );
+    expect(fake.objects.keys, ['downloads_app/$folder/latest.json']);
+  });
+
+  test('refuses an APK of another package than the applicationId', () async {
+    pubspec();
+    expect(await run(['--notes', 'x'], package: 'com.example.other'), 1);
+    expect(err.toString(), contains('The APK is com.example.other'));
+  });
+
+  test('without aapt2, stops once a release is out and warns before', () async {
+    pubspec();
+    expect(await run(['--notes', 'x'], aapt2: false), 0, reason: '$err');
+    expect(out.toString(), contains('versionCode of the APK was not checked'));
+
+    pubspec('name: shop\nversion: 1.0.0+4\n');
+    expect(await run(['--notes', 'x'], aapt2: false), 1);
+    expect(err.toString(), contains('cannot be checked without aapt2'));
+  });
+
+  test('--no-build refuses a build that is already published', () async {
+    publish(
+      const ReleaseManifest(semver: '1.0.0', build: 7, url: 'u', sha256: 's'),
+    );
+    pubspec('name: shop\nversion: 1.0.0+7\n');
+    expect(await run(['--no-build', '--notes', 'x']), 1);
+    expect(err.toString(), contains('Build 7 is already published'));
+    expect(builds, isEmpty);
+    expect(pubspec(''), 'name: shop\nversion: 1.0.0+7\n');
+  });
+
+  test('runs build_command, reads apk_path, and --bucket wins', () async {
+    pubspec('''
+name: shop
+version: 1.0.0+1
+supabase_app_distribution:
+  bucket: releases
+  build_command: make apk
+  apk_path: out/app.apk
+''');
+    expect(
+      await run(['--notes', 'x', '--bucket', 'other'], apkPath: 'out/app.apk'),
+      0,
+      reason: '$err',
+    );
+    expect(builds, ['make apk']);
+    expect(
+      fake.objects.keys,
+      contains('other/$folder/1.0.0/1/app-release.apk'),
+    );
+  });
+
+  test('lists the APKs it finds when the build writes elsewhere', () async {
+    pubspec();
+    const flavored = 'build/app/outputs/flutter-apk/app-prod-release.apk';
+    expect(await run(['--notes', 'x'], apkPath: flavored), 1);
+    expect(
+      err.toString(),
+      allOf(contains('app-prod-release.apk'), contains('apk_path:')),
+    );
+  });
+
+  test('stops before the build and the pubspec edit when the user is not a '
+      'publisher', () async {
+    publish(
+      const ReleaseManifest(semver: '1.0.0', build: 3, url: 'u', sha256: 's'),
+    );
+    pubspec();
+    fake.publisher = false;
+    expect(await run(['--notes', 'x']), 1);
+    expect(pubspec(''), 'name: shop\nversion: 1.0.0+3\n');
+    expect(
+      err.toString(),
+      contains("select id from auth.users where email = 'me@example.com'"),
+    );
+    expect(builds, isEmpty);
+  });
+
+  test('refuses to publish without release notes', () async {
+    pubspec();
+    expect(await run([]), 1);
+    expect(err.toString(), contains('No release notes for 1.0.0'));
+    expect(await run(['--notes', ' \n ']), 1);
+    expect(RegExp('No release notes').allMatches(err.toString()), hasLength(2));
+    expect(builds, isEmpty);
+  });
+
+  group('init', () {
+    late Directory package;
+    setUp(() {
+      package = Directory.systemTemp.createTempSync('package_');
+    });
+    tearDown(() => package.deleteSync(recursive: true));
+
+    Future<int> init(List<String> args) => Publisher(
+      root: app.path,
+      environment: {
+        'SUPABASE_URL': fake.url,
+        'SUPABASE_SERVICE_ROLE_KEY': 'service-key',
+      },
+      out: out,
+      err: err,
+      packageRoot: package.path,
+    ).run(['init', ...args]);
+
+    test('copies the SQL for the bucket and creates the bucket', () async {
+      pubspec('name: shop\nsupabase_app_distribution:\n  bucket: releases\n');
+      File('${package.path}/supabase/app_distribution.sql')
+        ..createSync(recursive: true)
+        ..writeAsStringSync("select 'downloads_app';\n");
+
+      expect(await init([]), 0, reason: '$err');
+      final migrations = Directory(
+        '${app.path}/supabase/migrations',
+      ).listSync();
+      expect(migrations, hasLength(1));
+      expect(migrations.single.path, endsWith('_app_distribution.sql'));
+      expect(
+        File(migrations.single.path).readAsStringSync(),
+        "select 'releases';\n",
+      );
+      expect(fake.buckets, {'releases': true});
+
+      // A CRLF checkout of the same SQL is still the same migration.
+      final written = File(migrations.single.path);
+      written.writeAsStringSync(
+        written.readAsStringSync().replaceAll('\n', '\r\n'),
+      );
+      expect(await init([]), 0, reason: '$err');
+      expect(out.toString(), contains('Already in place'));
+      expect(
+        Directory('${app.path}/supabase/migrations').listSync(),
+        hasLength(1),
+      );
+      expect(out.toString(), contains('Bucket releases exists and is public'));
+
+      // Another bucket: the applied migration is never run again, so a new
+      // one is written next to it.
+      final first = migrations.single.path;
+      File(first).renameSync(
+        first.replaceFirst(RegExp(r'\d{14}_app'), '20000101000000_app'),
+      );
+      expect(await init(['--bucket', 'other']), 0, reason: '$err');
+      final now = Directory('${app.path}/supabase/migrations').listSync()
+        ..sort((a, b) => a.path.compareTo(b.path));
+      expect(now, hasLength(2));
+      expect(File(now.last.path).readAsStringSync(), "select 'other';\n");
+      expect(out.toString(), contains('differs (another bucket'));
+    });
+
+    test('fails clearly when the package has no SQL', () async {
+      pubspec();
+      expect(await init([]), 1);
+      expect(err.toString(), contains('app_distribution.sql is missing'));
+    });
+  });
+}
