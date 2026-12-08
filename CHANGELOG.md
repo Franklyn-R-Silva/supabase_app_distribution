@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The publisher checks the APK against the key of the published release even when `signing_sha256` is set in pubspec.yaml: a pin copied from a refused APK, or the debug key, no longer lets a key the installed apps do not have through; `--allow-new-signing-key` is needed when the APK differs from either (#105).
 - Updates no longer crash the app on Android 7.0 and 7.1: the confirmation step called an Android 8 API, so every update ended in a crash there, and a required one in a loop (#102).
 - `install()` on a nearly full device: the APK is opened before Android makes room for its copy, so clearing the app's cache to make that room can no longer delete it halfway (a failure that made each try download it again), and running out of space during the copy reports the not-enough-storage message instead of a generic failure (#102).
 - `UpdateGate(askToReopen: true)` and `shouldAskToReopen()` also ask on Android 10 and 11: their confirmation closes with no "Open" button, so the app stayed closed after every update there, and "Display over other apps" lets it open again by itself. Android 12+ still asks only when updates are silent, and the prompt's default `reopenBody` no longer says that updates install by themselves (#102).

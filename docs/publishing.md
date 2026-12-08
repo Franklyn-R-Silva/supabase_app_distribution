@@ -165,7 +165,7 @@ All optional, under one section:
 supabase_app_distribution:
   bucket: downloads_app            # default: downloads_app
   folder: com.example.app          # default: the Android applicationId
-  signing_sha256: "AB:CD:EF:…"     # default: the key of the published release
+  signing_sha256: "AB:CD:EF:…"     # the published release's key is checked too
   build_command: fvm flutter build apk --release --flavor prod
   apk_path: build/app/outputs/flutter-apk/app-prod-release.apk
   prune_keep: 3                    # default: off
@@ -273,11 +273,13 @@ back to the debug key because the release keystore was missing.
 
 So the publisher reads the APK's certificate with `apksigner` (from the Android
 SDK build-tools, found through `ANDROID_HOME`, `ANDROID_SDK_ROOT` or
-`android/local.properties`) and compares it with the pin: `signing_sha256` in
-`pubspec.yaml` if set, otherwise `signingCertSha256` of the published release.
-The first release records its key. A different key is refused unless you pass
+`android/local.properties`) and compares it with both pins: `signingCertSha256`
+of the published release, the key the installed apps have, and
+`signing_sha256` in `pubspec.yaml` when set. The first release records its
+key. An APK that differs from either is refused unless you pass
 `--allow-new-signing-key`, which you should only do when every device is being
-moved to a new key on purpose.
+moved to a new key on purpose: a `signing_sha256` copied from the refused APK
+does not let it through.
 
 If `apksigner` cannot run (no SDK, no Java) and a key is pinned, the publish
 stops: an unchecked key could break every installed app. Before any key is

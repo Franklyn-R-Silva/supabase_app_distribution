@@ -106,7 +106,7 @@ Optional, in pubspec.yaml:
   supabase_app_distribution:
     bucket: downloads_app
     folder: com.example.app     # default: the Android applicationId
-    signing_sha256: <sha-256>   # default: the key of the published release
+    signing_sha256: <sha-256>   # the published release's key is checked too
     build_command: flutter build apk --release
     apk_path: build/app/outputs/flutter-apk/app-release.apk
     prune_keep: 5               # prune after every publish (default: off)
@@ -835,20 +835,23 @@ class Publisher {
   }
 
   /// The signing key to record in the manifest, after refusing one that
-  /// differs from the pinned key.
+  /// differs from either pinned key.
   Future<String?> _checkSigning(
     File apk,
     String? configured,
     ReleaseManifest? published, {
     required bool allowNewKey,
   }) async {
-    final pinSource = configured != null
-        ? 'signing_sha256 in pubspec.yaml'
-        : 'the published latest.json';
-    final pin = configured != null
-        ? normalizeFingerprint(configured)
-        : published?.signingCertSha256;
-    if (configured != null && pin!.length != 64) {
+    // Source to key. Both hold: a pin in pubspec.yaml pasted from a refused
+    // APK (or the debug key) must not override the key installed apps have,
+    // which comes first, as the one Android compares.
+    final pins = {
+      'the published release, the key installed apps have':
+          ?published?.signingCertSha256,
+      if (configured != null)
+        'signing_sha256 in pubspec.yaml': normalizeFingerprint(configured),
+    };
+    if (configured != null && pins.values.last.length != 64) {
       throw const PublishException(
         'signing_sha256 in pubspec.yaml is not a SHA-256 (64 hex digits, '
         'colons allowed).',
@@ -863,10 +866,11 @@ class Publisher {
       // With a pin, an unchecked key could break every installed app with no
       // remote fix: stop. Without one there is nothing to compare yet, so
       // warn and let the next publish that can run apksigner record the key.
-      if (pin != null) {
+      if (pins.isNotEmpty) {
         throw PublishException(
-          '${e.message}\n\nThe signing key is pinned ($pinSource) and cannot '
-          'be checked without apksigner, so nothing was published.',
+          '${e.message}\n\nThe signing key is pinned '
+          '(${pins.keys.join('; ')}) and cannot be checked without '
+          'apksigner, so nothing was published.',
         );
       }
       out.writeln(
@@ -875,17 +879,16 @@ class Publisher {
       );
       return null;
     }
-    if (pin == null) {
+    if (pins.isEmpty) {
       out.writeln(
         'Signing key $cert recorded: later publishes refuse another.',
       );
       return cert;
     }
-    final mismatch = explainSigningMismatch(
-      pinned: pin,
-      found: cert,
-      pinSource: pinSource,
-    );
+    final mismatch = [
+      for (final MapEntry(key: source, value: pin) in pins.entries)
+        ?explainSigningMismatch(pinned: pin, found: cert, pinSource: source),
+    ].firstOrNull;
     if (mismatch == null) {
       out.writeln('Signing key OK (${cert.substring(0, 16)}…).');
     } else if (!allowNewKey) {

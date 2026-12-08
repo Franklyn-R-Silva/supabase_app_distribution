@@ -876,8 +876,8 @@ supabase_app_distribution:
     expect(fake.objects.keys.where((k) => k.contains('/1.0.0/4/')), isEmpty);
   });
 
-  test('signing_sha256 in pubspec.yaml wins over the published key, and a '
-      'mismatch or malformed pin stops the publish', () async {
+  test('the APK must match both signing_sha256 in pubspec.yaml and the '
+      'published key, and a malformed pin stops the publish', () async {
     const latest = 'downloads_app/$folder/latest.json';
     publish(
       const ReleaseManifest(
@@ -907,13 +907,29 @@ supabase_app_distribution:
         contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE'),
       ),
     );
+    // The pin pasted from the refused APK: the fleet still runs keyB.
+    err.clear();
+    expect(await run(['--notes', 'x']), 1);
+    expect(
+      err.toString(),
+      allOf(
+        contains('expected: $keyB (the published release, the key installed'),
+        contains('in APK:   $keyA'),
+      ),
+    );
     expect(fake.objects.keys, [latest]);
     expect(fake.objects[latest], before);
 
+    // Moving the fleet on purpose.
     pubspec(pinned(colons.join(':')));
+    expect(
+      await run(['--notes', 'x', '--allow-new-signing-key']),
+      0,
+      reason: '$err',
+    );
+    expect(fake.manifest(latest).signingCertSha256, keyA);
     expect(await run(['--notes', 'x']), 0, reason: '$err');
     expect(out.toString(), contains('Signing key OK'));
-    expect(fake.manifest(latest).signingCertSha256, keyA);
   });
 
   test('an APK the public URL serves with another size leaves both '
