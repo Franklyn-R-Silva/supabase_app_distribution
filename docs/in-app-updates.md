@@ -73,13 +73,15 @@ foreground.
   silent and is retried on the next resume. A failed download or install shows
   why, and "Try again".
 
-The UI uses the app's Material theme, announces progress and failures to
-screen readers, and reflows with large text.
+The built-in UI uses the app's Material theme, announces progress and
+failures to screen readers, and reflows with large text. To draw your own, see
+[Your own UI](#your-own-ui).
 
 ### Texts
 
-Every text has an English default and can be replaced, for example with the
-app's localizations:
+Every text of the built-in UI has an English default and can be replaced,
+for example with the app's localizations. `texts` does not reach a
+[builder](#your-own-ui), which draws its own:
 
 ```dart
 UpdateGate(
@@ -100,7 +102,123 @@ UpdateGate(
 )
 ```
 
+## Your own UI
+
+To match the app's design system, pass `bannerBuilder`, `requiredBuilder` or
+both. The gate keeps the logic: when to check, hiding the banner until a newer
+build, the offline required update, the download, and the layout. Each builder is
+optional; without one, the built-in UI is used.
+
+```dart
+UpdateGate(
+  distribution: updates,
+  bannerBuilder: (context, update) => MyUpdateBanner(update),
+  requiredBuilder: (context, update) => MyRequiredUpdatePage(update),
+  child: child!,
+)
+```
+
+`update` is an `UpdateState`:
+
+| Field | Meaning |
+| --- | --- |
+| `release` | The `ReleaseManifest`: version, size, notes |
+| `step` | `UpdateStep.idle`, `downloading`, `installing` or `failed` |
+| `percent` | Download progress while `downloading`; `null` when the size is unknown |
+| `error` | Why it failed, usually an `UpdateException`; set only when `failed` |
+| `update()` | Downloads and installs, or tries again after a failure; does nothing while downloading or installing |
+| `later()` | Hides the banner until a newer build or the next start; `null` for a required update and while downloading or installing |
+
+```dart
+class MyUpdateBanner extends StatelessWidget {
+  const MyUpdateBanner(this.update, {super.key});
+
+  final UpdateState update;
+
+  @override
+  Widget build(BuildContext context) {
+    final u = update;
+    final status = switch (u.step) {
+      UpdateStep.idle => 'Version ${u.release.semver} is out.',
+      UpdateStep.downloading =>
+        'Downloading…${u.percent == null ? '' : ' ${u.percent}%'}',
+      UpdateStep.installing => 'Installing…',
+      UpdateStep.failed => switch (u.error) {
+        UpdateException(:final message) => message,
+        _ => 'The update failed.',
+      },
+    };
+    // Nothing above the gate is a Material: bring one for text and buttons.
+    return Material(
+      color: Colors.indigo.shade50,
+      // The system's bottom inset belongs to the banner while it shows.
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Screen readers read each new status.
+              Semantics(liveRegion: true, child: Text(status)),
+              if (u.step == UpdateStep.idle || u.step == UpdateStep.failed)
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  children: [
+                    if (u.later != null)
+                      TextButton(onPressed: u.later, child: const Text('Later')),
+                    TextButton(
+                      onPressed: u.update,
+                      child: Text(
+                        u.step == UpdateStep.failed ? 'Try again' : 'Update',
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+The gate still:
+
+- places the banner below the app, removes the app's bottom padding while it
+  shows, and hides it while the keyboard is open;
+- shows the required screen in place of the app's navigator, so Back leaves
+  the app instead of entering it;
+- checks at start and on every resume, never two at a time.
+
+What the builders own:
+
+- **Semantics.** The built-in UI announces progress and failures through live
+  regions; a builder must do it itself, as above, and mark the title of a
+  required screen with `Semantics(header: true)`.
+- **Safe area.** The banner gets the system's bottom inset: wrap it in
+  `SafeArea(top: false)`. To hide it, call `later`; an empty widget would take
+  the app's bottom padding away with nothing on screen.
+- **No `Material`, `Scaffold`, `Navigator` or `Overlay`.** The builders sit
+  above the app's navigator. Bring a `Material` for text and buttons, and use
+  no tooltips (`IconButton.tooltip` needs an `Overlay`), menus, dialogs,
+  bottom sheets or text fields. Label icons with `Semantics` instead.
+- **Texts.** `UpdateTexts` applies only to the built-in UI.
+
+`MyRequiredUpdatePage` is built the same way, filling the screen; its
+`later` is always `null`, and it should scroll, so large text never cuts off
+its button. The [example](../example/lib/main.dart) draws both
+with one widget: run it with `--dart-define=CUSTOM_UI=true`. `UpdateState` has
+a public constructor, so a widget test can pump the app's banner in every step
+without the gate.
+
 ## Without the widget
+
+To draw your own UI, prefer the [builders](#your-own-ui): they keep the
+checks, the required update and the layout. Without the widget, the app does
+all of that itself:
 
 ```dart
 final release = await updates.checkForUpdate(); // null: up to date or not Android

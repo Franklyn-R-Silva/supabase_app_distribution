@@ -141,7 +141,7 @@ runApp(MaterialApp(
 `UpdateGate` checks when the app starts and each time it comes back to the
 foreground. An optional update shows a banner with "Update" and "Not now". A
 required one replaces the app with a screen that cannot be dismissed. To draw
-your own UI, call `checkForUpdate()`, `download()` and `install()` yourself.
+your own UI, pass `bannerBuilder` and `requiredBuilder`.
 → [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md)
 
 ## Bucket, folder and build

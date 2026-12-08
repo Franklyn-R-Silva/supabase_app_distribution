@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `UpdateGate.bannerBuilder` and `UpdateGate.requiredBuilder` let the app draw the update UI while the gate keeps the checks, the required update and the layout; `UpdateState` and `UpdateStep` describe the update to them (#55).
+
 ## 0.1.0
 
 The first release: Firebase App Distribution for Android Flutter apps, on your own Supabase. One command publishes the APK; the app checks, downloads and installs it.
