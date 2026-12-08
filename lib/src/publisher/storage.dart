@@ -390,7 +390,7 @@ String explainHttpError(int status, String body, int size, String bucket) {
       'HTTP $status: Storage refused the request.\n'
           'With the publisher login, the user must be a publisher:\n'
           '  insert into public.app_distribution_publishers (user_id)\n'
-          "  select id from auth.users where email = '…';\n"
+          "  select id from auth.users where email = lower('…');\n"
           'and the policies of `dart run supabase_app_distribution init` must '
           'be applied.\n'
           'With SUPABASE_SERVICE_ROLE_KEY, check it is the secret key '

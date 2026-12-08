@@ -8,9 +8,8 @@ import 'project.dart';
 import 'apk.dart';
 import 'storage.dart';
 
-/// Runs a command, such as the build; returns its exit code.
-typedef CommandRunner =
-    Future<int> Function(String executable, List<String> arguments);
+/// Runs a shell command line, such as the build; returns its exit code.
+typedef CommandRunner = Future<int> Function(String commandLine);
 
 /// Where `flutter build apk --release` leaves the APK.
 const String defaultApkPath = 'build/app/outputs/flutter-apk/app-release.apk';
@@ -129,7 +128,7 @@ class Publisher {
        environment = environment ?? Platform.environment,
        out = out ?? stdout,
        err = err ?? stderr,
-       _run = runCommand ?? _runInherited,
+       _run = runCommand ?? runCommandLine,
        _signingCert = signingCert,
        _apkBadging = apkBadging,
        _packageRoot = packageRoot;
@@ -265,9 +264,7 @@ class Publisher {
             out.writeln('pubspec.yaml: version set to $semver+$buildNumber.');
           }
           out.writeln('\$ $shown');
-          final code = command == null
-              ? await _run('flutter', ['build', 'apk', '--release'])
-              : await _run(command, const []);
+          final code = await _run(shown);
           if (code != 0) {
             throw PublishException(
               'The build failed (exit $code); nothing was published.',
@@ -417,7 +414,7 @@ class Publisher {
           '$email is not a publisher. Ask an admin of the Supabase project to '
           'run:\n'
           '  insert into public.app_distribution_publishers (user_id)\n'
-          "  select id from auth.users where email = '$email';",
+          "  select id from auth.users where email = lower('$email');",
         );
       case null:
         throw const PublishException(
@@ -635,7 +632,7 @@ Next:
      (`supabase db push`, or paste it into the SQL Editor).
   2. Let a publisher (a user who signed up to the project) upload:
        insert into public.app_distribution_publishers (user_id)
-       select id from auth.users where email = 'you@example.com';
+       select id from auth.users where email = lower('you@example.com');
      and set SUPABASE_ANON_KEY, SUPABASE_PUBLISHER_EMAIL and
      SUPABASE_PUBLISHER_PASSWORD in .env (keep .env out of git and out of the
      app's assets).
@@ -704,19 +701,22 @@ Next:
   }
 }
 
-/// Inherits the terminal so the build shows live. `runInShell` because on
-/// Windows `flutter` is a .bat, and `build_command` is a shell line.
-Future<int> _runInherited(String executable, List<String> arguments) async {
+/// Runs [commandLine] through the shell (on Windows `flutter` is a .bat, and
+/// `build_command` is a shell line), inheriting the terminal so the build
+/// shows live; returns its exit code.
+///
+/// Not `runInShell`: on Linux and macOS it quotes the whole line as one
+/// command name, so `fvm flutter build apk` would be "not found".
+Future<int> runCommandLine(String commandLine) async {
   try {
     final process = await Process.start(
-      executable,
-      arguments,
-      runInShell: true,
+      Platform.isWindows ? 'cmd' : '/bin/sh',
+      [Platform.isWindows ? '/c' : '-c', commandLine],
       mode: ProcessStartMode.inheritStdio,
     );
     return await process.exitCode;
   } on ProcessException catch (e) {
-    throw PublishException('Could not run $executable: ${e.message}');
+    throw PublishException('Could not run $commandLine: ${e.message}');
   }
 }
 

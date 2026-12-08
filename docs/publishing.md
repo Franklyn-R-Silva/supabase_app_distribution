@@ -43,7 +43,7 @@ configuration file are required.
 
    ```sql
    insert into public.app_distribution_publishers (user_id)
-   select id from auth.users where email = 'release@example.com';
+   select id from auth.users where email = lower('release@example.com');
    ```
 
    Revoking a publisher is one `delete` on the same table. The details are in
