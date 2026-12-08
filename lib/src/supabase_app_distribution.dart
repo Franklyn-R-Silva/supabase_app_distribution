@@ -673,11 +673,11 @@ class SupabaseAppDistribution {
   /// Whether asking the user for "Display over other apps" helps now, for an
   /// app that draws its own prompt instead of `UpdateGate.askToReopen`.
   ///
-  /// `true` only when updates are silent (Android 12+, "Install unknown
-  /// apps" allowed, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` kept), the app
-  /// declares `SYSTEM_ALERT_WINDOW`, the device is not Android Go, and the
-  /// app cannot reopen yet. Remembering that the user was asked is up to the
-  /// app.
+  /// `true` only on Android 10+ with "Install unknown apps" allowed, when the
+  /// app declares `SYSTEM_ALERT_WINDOW`, the device is not Android Go, and
+  /// the app cannot reopen yet; on Android 12+ also only when updates are
+  /// silent (`UPDATE_PACKAGES_WITHOUT_USER_ACTION` kept). Remembering that
+  /// the user was asked is up to the app.
   Future<bool> shouldAskToReopen() async =>
       _isAndroid &&
       (await _info)['canAskToReopen'] == true &&

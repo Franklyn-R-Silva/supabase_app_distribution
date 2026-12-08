@@ -40,7 +40,7 @@ void main() {
   late Directory cache, noBackup;
   late List<String> calls;
   // What the fake device answers. askable: the app declares the permission,
-  // and the device runs Android 12+ and is not Android Go.
+  // and the device runs Android 10+ (12+: silent updates), not Android Go.
   late bool askable, installs, reopens, settingsFail;
 
   setUp(() {

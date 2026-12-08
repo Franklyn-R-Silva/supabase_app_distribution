@@ -617,10 +617,10 @@ where the user picks this one. It shows at most once per device, and only
 when it helps:
 
 - the app declares `SYSTEM_ALERT_WINDOW`;
-- updates are silent: Android 12+, "Install unknown apps" allowed
-  (`canRequestInstalls()`), and `UPDATE_PACKAGES_WITHOUT_USER_ACTION` not
-  removed. Otherwise Android asks through its own screens, and the last one
-  has an "Open" button;
+- Android 10+, with "Install unknown apps" allowed (`canRequestInstalls()`).
+  Android 10 and 11 confirm every update, and that confirmation just closes
+  when the user taps "Install", with no "Open" button. On Android 12+, only
+  when updates are silent: `UPDATE_PACKAGES_WITHOUT_USER_ACTION` not removed;
 - the app cannot reopen yet (`canReopenAfterUpdate()` is false);
 - the device is not an Android Go (low-RAM) one, which has no such setting
   since Android 10;

@@ -101,12 +101,13 @@ class SupabaseAppDistributionPlugin :
             // Kept until the app's data is cleared, unlike the cache, and left
             // out of Auto Backup, so a restore never brings it to a new device.
             "noBackupDir" to context.noBackupFilesDir.path,
-            // Only silent updates (Android 12+, with the permission kept) close
-            // the app with nobody watching; Android's own screens end with "Open".
+            // Every update closes the app. Android 10 and 11 confirm each one,
+            // and a session's confirmation just finishes, with no "Open"
+            // button; on 12+ only silent updates (the permission kept) ask.
             "canAskToReopen" to (
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    declares(Manifest.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION) &&
-                    canAskToReopen()
+                canAskToReopen() &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                        declares(Manifest.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION))
                 ),
         )
     }
