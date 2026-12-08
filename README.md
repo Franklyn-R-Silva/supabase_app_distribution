@@ -96,7 +96,9 @@ pass them without one. If the app bundles `.env` as an asset (as
 `flutter_dotenv` does), keep the password and the secret key out of it: they
 would ship inside the public APK. Pass them as environment variables instead;
 publishing and `init` refuse to run while `.env` holds either and
-`pubspec.yaml` lists it under `flutter: assets:`.
+`pubspec.yaml` lists it under `flutter: assets:`. With `--no-build` or
+`--apk`, the publisher also reads the `.env` inside the APK, which may predate
+today's.
 
 `SUPABASE_ANON_KEY` takes the project's publishable key (`sb_publishable_...`,
 under Project Settings > API Keys); the legacy `anon` key still works where

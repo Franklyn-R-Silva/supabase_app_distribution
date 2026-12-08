@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With `--no-build` or `--apk`, when pubspec.yaml lists `.env` as a Flutter asset, the publisher reads the `.env` inside the APK and refuses one that still holds `SUPABASE_PUBLISHER_PASSWORD` or `SUPABASE_SERVICE_ROLE_KEY`: an APK built before the line was removed from `.env` no longer reaches the public bucket (#105).
 - The publisher checks the APK against the key of the published release even when `signing_sha256` is set in pubspec.yaml: a pin copied from a refused APK, or the debug key, no longer lets a key the installed apps do not have through; `--allow-new-signing-key` is needed when the APK differs from either (#105).
 - Updates no longer crash the app on Android 7.0 and 7.1: the confirmation step called an Android 8 API, so every update ended in a crash there, and a required one in a loop (#102).
 - `install()` on a nearly full device: the APK is opened before Android makes room for its copy, so clearing the app's cache to make that room can no longer delete it halfway (a failure that made each try download it again), and running out of space during the copy reports the not-enough-storage message instead of a generic failure (#102).

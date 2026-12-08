@@ -497,6 +497,21 @@ class Publisher {
           folderFromGradle: app.config['folder'] == null,
           published: published != null,
         );
+        // An APK built before carries the .env of that day, not today's.
+        if (!building && app.bundlesDotEnv) {
+          final text = await readZipText(apk, 'assets/flutter_assets/.env');
+          final secrets = text == null ? const <String>[] : _secretsIn(text);
+          if (secrets.isNotEmpty) {
+            final message =
+                '$apkPath carries a .env that holds ${secrets.join(' and ')}, '
+                'and anyone can\ndownload it from the public bucket. Delete '
+                'the line from .env and build the\nAPK again (without '
+                '--no-build or --apk). If an APK with it is already out,\n'
+                'change the password or secret key too.';
+            if (!dryRun) throw PublishException(message);
+            err.writeln('warning: $message');
+          }
+        }
         apks.add((
           abi: abi,
           path: apkPath,
@@ -1346,6 +1361,7 @@ Next:
     Map<String, String> config,
     String bucket,
     Map<String, String> settings,
+    bool bundlesDotEnv,
     String dotEnvKeys,
   })
   _loadApp(Map<String, String> options, {bool refuseBundledSecrets = false}) {
@@ -1366,24 +1382,11 @@ Next:
         : const <String, String>{};
     // Publish and init refuse. Link, prune and a dry run upload no APK, so
     // they only warn: prune must stay free to delete builds that carry a key.
-    // Commented lines count: the APK carries the whole file.
-    final shipped = dotEnv.existsSync()
-        ? parseDotEnv(
-            dotEnv.readAsStringSync().replaceAll(
-              RegExp(r'^[ \t]*#+', multiLine: true),
-              '',
-            ),
-          )
-        : const <String, String>{};
-    final secrets = [
-      for (final key in const [
-        'SUPABASE_PUBLISHER_PASSWORD',
-        'SUPABASE_SERVICE_ROLE_KEY',
-      ])
-        if ((shipped[key] ?? '').isNotEmpty) key,
-    ];
+    final secrets = dotEnv.existsSync()
+        ? _secretsIn(dotEnv.readAsStringSync())
+        : const <String>[];
     // Valid YAML: readPubspecOptions has refused anything else.
-    final doc = secrets.isEmpty ? null : loadYaml(pubspec);
+    final doc = loadYaml(pubspec);
     final flutter = doc is Map<Object?, Object?> ? doc['flutter'] : null;
     final assets = flutter is Map<Object?, Object?> ? flutter['assets'] : null;
     // `- .env`, `- path: .env` (flavors, platforms and transformers aside),
@@ -1395,7 +1398,8 @@ Next:
           const {'/', '/.env'}.contains(Uri.parse('/').resolveUri(uri).path);
     }
 
-    if (assets is List<Object?> && assets.any(shipsDotEnv)) {
+    final bundlesDotEnv = assets is List<Object?> && assets.any(shipsDotEnv);
+    if (bundlesDotEnv && secrets.isNotEmpty) {
       final message =
           '.env holds ${secrets.join(' and ')}, and pubspec.yaml lists .env '
           'under `flutter: assets:`,\nso every build carries .env inside the '
@@ -1412,6 +1416,7 @@ Next:
       config: config,
       bucket: bucket,
       settings: mergeSettings(fromFile, environment),
+      bundlesDotEnv: bundlesDotEnv,
       // Names only, never values: tells "not set" from "set under another
       // name".
       dotEnvKeys: fromFile.isNotEmpty
@@ -1517,6 +1522,21 @@ void _checkName(String value, String what, {required bool allowSlash}) {
       '${allowSlash ? ' (and "/" between parts)' : ''}.',
     );
   }
+}
+
+// The secrets in the text of a .env, commented lines included: the APK
+// carries the whole file.
+List<String> _secretsIn(String dotEnv) {
+  final shipped = parseDotEnv(
+    dotEnv.replaceAll(RegExp(r'^[ \t]*#+', multiLine: true), ''),
+  );
+  return [
+    for (final key in const [
+      'SUPABASE_PUBLISHER_PASSWORD',
+      'SUPABASE_SERVICE_ROLE_KEY',
+    ])
+      if ((shipped[key] ?? '').isNotEmpty) key,
+  ];
 }
 
 int? _positiveInt(String? text, String option) {

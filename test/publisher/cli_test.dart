@@ -233,6 +233,53 @@ const apkType = 'application/vnd.android.package-archive';
 String abiApk(String abi) =>
     defaultApkPath.replaceFirst('app-release', 'app-$abi-release');
 
+/// A zip, as an APK is, of [files]: deflated, or stored.
+List<int> zipOf(Map<String, String> files, {bool deflate = true}) {
+  Uint8List header(int length, Map<int, int> u16, Map<int, int> u32) {
+    final data = ByteData(length);
+    u16.forEach((at, v) => data.setUint16(at, v, Endian.little));
+    u32.forEach((at, v) => data.setUint32(at, v, Endian.little));
+    return data.buffer.asUint8List();
+  }
+
+  final entries = BytesBuilder();
+  final directory = BytesBuilder();
+  final method = deflate ? 8 : 0;
+  for (final MapEntry(:key, :value) in files.entries) {
+    final name = utf8.encode(key);
+    final raw = utf8.encode(value);
+    final data = deflate ? ZLibEncoder(raw: true).convert(raw) : raw;
+    directory
+      ..add(
+        header(
+          46,
+          {10: method, 28: name.length},
+          {0: 0x02014b50, 20: data.length, 24: raw.length, 42: entries.length},
+        ),
+      )
+      ..add(name);
+    // zipalign pads the local header's extra field, which the central
+    // directory does not repeat.
+    entries
+      ..add(
+        header(
+          30,
+          {8: method, 26: name.length, 28: 3},
+          {0: 0x04034b50, 18: data.length, 22: raw.length},
+        ),
+      )
+      ..add(name)
+      ..add([0, 0, 0])
+      ..add(data);
+  }
+  final end = header(
+    22,
+    {8: files.length, 10: files.length},
+    {0: 0x06054b50, 12: directory.length, 16: entries.length},
+  );
+  return [...entries.takeBytes(), ...directory.takeBytes(), ...end];
+}
+
 void main() {
   late FakeSupabase fake;
   late Directory app;
@@ -1103,6 +1150,45 @@ supabase_app_distribution:
       expect(
         err.toString(),
         contains('warning: .env holds SUPABASE_SERVICE_ROLE_KEY'),
+      );
+    });
+
+    test('refuses an APK built before that still carries the password in '
+        'its .env', () async {
+      dotEnv('SUPABASE_ANON_KEY=anon\n');
+      assets('    - .env\n');
+      const bundled = 'assets/flutter_assets/.env';
+      Future<int> publishApk(
+        Map<String, String> files, {
+        bool deflate = true,
+        List<String> extra = const [],
+      }) {
+        final zip = zipOf(files, deflate: deflate);
+        File('${app.path}/old.apk').writeAsBytesSync(zip);
+        return run(['--apk', 'old.apk', '--notes', 'x', ...extra]);
+      }
+
+      // Built while .env held it, commented out or not.
+      const leaked = {
+        'AndroidManifest.xml': 'x',
+        bundled: 'SUPABASE_ANON_KEY=anon\n# SUPABASE_PUBLISHER_PASSWORD=pw\n',
+      };
+      const leak =
+          'old.apk carries a .env that holds SUPABASE_PUBLISHER_PASSWORD';
+      for (final deflate in [true, false]) {
+        err.clear();
+        expect(await publishApk(leaked, deflate: deflate), 1);
+        expect(err.toString(), contains(leak));
+      }
+      expect(fake.objects, isEmpty);
+      // A dry run uploads nothing: it goes on, with a warning.
+      expect(await publishApk(leaked, extra: ['--dry-run']), 0);
+      expect(err.toString(), contains('warning: old.apk carries a .env'));
+
+      expect(
+        await publishApk({bundled: 'SUPABASE_ANON_KEY=anon\n'}),
+        0,
+        reason: '$err',
       );
     });
 
