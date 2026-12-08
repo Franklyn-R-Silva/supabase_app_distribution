@@ -1098,7 +1098,7 @@ class Publisher {
         return;
       }
       final latest = await _manifest(storage, StorageLayout.latest(folder));
-      if (latest != null && candidate.build <= latest.build) {
+      if (latest != null && candidate.build < latest.build) {
         throw PublishException(
           '${candidate.version} is not above latest.json '
           '(${latest.version}): a later publish\nsuperseded it. Delete it '

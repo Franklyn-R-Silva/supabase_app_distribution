@@ -180,7 +180,7 @@ class SupabaseAppDistribution {
   // own for that one check; lock it if a later feature needs it exact.
   static Future<String> _installId(Map<String, Object?> info) async {
     final file = File(
-      '${info['noBackupDir']}/supabase_app_distribution_install_id',
+      '${info['cacheDir']}/supabase_app_distribution_install_id',
     );
     try {
       final id = await file.readAsString();

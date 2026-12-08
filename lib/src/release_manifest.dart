@@ -189,7 +189,7 @@ class ReleaseManifest {
     final percent = rolloutPercent;
     if (percent == null) return false;
     final digest = crypto.sha256.convert(utf8.encode('$installId:$build'));
-    return digest.bytes.fold(0, (n, byte) => (n * 256 + byte) % 100) < percent;
+    return digest.bytes.fold(0, (n, byte) => byte % 100) < percent;
   }
 
   /// The JSON object written to Storage.
