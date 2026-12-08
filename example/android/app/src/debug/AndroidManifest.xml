@@ -4,4 +4,8 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Android 13+ posts the "tap to open" notice only with it; the emulator
+         test (tool/android_e2e.sh) grants it with adb to check the notice. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <application android:networkSecurityConfig="@xml/network_security_config"/>
 </manifest>

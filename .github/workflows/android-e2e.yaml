@@ -1,0 +1,77 @@
+name: Android e2e
+
+# Build 1 of the example updates itself to build 2 on an emulator, through the
+# plugin's real PackageInstaller session: the part the Dart tests replace with
+# fakes. tool/android_e2e.sh has the steps and the checks.
+#
+# Not a required check, so the path filter is safe: it only runs where the
+# installer can change, plus weekly, for a new Flutter or system image.
+on:
+  pull_request:
+    paths:
+      - android/**
+      - lib/src/supabase_app_distribution.dart
+      - example/**
+      - tool/android_e2e.sh
+      - .github/workflows/android-e2e.yaml
+  schedule:
+    - cron: "17 5 * * 3"
+  workflow_dispatch:
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e:
+    name: e2e (API ${{ matrix.api-level }}, ${{ matrix.expect }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Android 12+ with "Install unknown apps" allowed: a silent update.
+          - api-level: 34
+            expect: update
+          # Below Android 12 the system always asks. Tapping its button from
+          # a script would be flaky, so the check stops at its screen.
+          - api-level: 30
+            expect: confirmation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          cache: true
+
+      # Both builds sign with the runner's one debug key: Android only
+      # replaces an app with an APK signed by the same key. x64 only, the
+      # emulator's ABI.
+      - name: Build 1 and build 2
+        working-directory: example
+        run: |
+          for build in 1 2; do
+            flutter build apk --debug --build-number=$build \
+              --target-platform android-x64 -t integration_test/update_test.dart
+            cp build/app/outputs/flutter-apk/app-debug.apk "$RUNNER_TEMP/build$build.apk"
+          done
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: x86_64
+          script: tool/android_e2e.sh ${{ runner.temp }}/build1.apk ${{ runner.temp }}/build2.apk ${{ matrix.expect }}
