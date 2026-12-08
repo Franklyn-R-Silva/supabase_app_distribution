@@ -3,6 +3,7 @@ package com.devfrs.supabase_app_distribution
 import android.Manifest
 import android.app.ActivityManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -97,9 +98,16 @@ class SupabaseAppDistributionPlugin :
             "cacheDir" to context.cacheDir.path,
             // In the device's order of preference; the codec takes a List, not an array.
             "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
-            // Unlike the cache, kept until the app's data is cleared.
-            "filesDir" to context.filesDir.path,
-            "canAskToReopen" to canAskToReopen(),
+            // Kept until the app's data is cleared, unlike the cache, and left
+            // out of Auto Backup, so a restore never brings it to a new device.
+            "noBackupDir" to context.noBackupFilesDir.path,
+            // Only silent updates (Android 12+, with the permission kept) close
+            // the app with nobody watching; Android's own screens end with "Open".
+            "canAskToReopen" to (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    declares(Manifest.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION) &&
+                    canAskToReopen()
+                ),
         )
     }
 
@@ -117,21 +125,31 @@ class SupabaseAppDistributionPlugin :
         pendingSettings?.success(canRequestInstalls())
         pendingSettings = result
         // For a result: without the return the app cannot know when to look again.
-        binding.activity.startActivityForResult(
-            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")),
-            REQUEST_INSTALL_SETTINGS,
-        )
+        try {
+            binding.activity.startActivityForResult(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")),
+                REQUEST_INSTALL_SETTINGS,
+            )
+        } catch (e: ActivityNotFoundException) {
+            // A build without this screen: answer now, or never.
+            pendingSettings = null
+            result.success(canRequestInstalls())
+        }
     }
 
     // Android 10+ only: below it an app may open itself from the background.
     // An undeclared permission shows a greyed-out switch, and Android Go has
     // no such setting: never send the user there.
-    @Suppress("DEPRECATION")
     private fun canAskToReopen(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             !(context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice &&
-            context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
-                .requestedPermissions?.contains(Manifest.permission.SYSTEM_ALERT_WINDOW) == true
+            declares(Manifest.permission.SYSTEM_ALERT_WINDOW)
+
+    // In the merged manifest, so a tools:node="remove" counts.
+    @Suppress("DEPRECATION")
+    private fun declares(permission: String): Boolean =
+        context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions?.contains(permission) == true
 
     private fun canReopenAfterUpdate(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
@@ -145,10 +163,16 @@ class SupabaseAppDistributionPlugin :
         }
         pendingReopen?.success(canReopenAfterUpdate())
         pendingReopen = result
-        binding.activity.startActivityForResult(
-            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
-            REQUEST_REOPEN_SETTINGS,
-        )
+        // Android 11+ ignores the package and opens the list of apps.
+        try {
+            binding.activity.startActivityForResult(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
+                REQUEST_REOPEN_SETTINGS,
+            )
+        } catch (e: ActivityNotFoundException) {
+            pendingReopen = null
+            result.success(false)
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {

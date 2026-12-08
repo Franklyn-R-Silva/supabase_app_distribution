@@ -37,17 +37,18 @@ void main() {
     'key',
     httpClient: MockClient((_) => throw StateError('unexpected request')),
   );
-  late Directory cache, files;
+  late Directory cache, noBackup;
   late List<String> calls;
-  // What the fake device answers.
-  late bool declared, installs, reopens;
+  // What the fake device answers. askable: the app declares the permission,
+  // and the device runs Android 12+ and is not Android Go.
+  late bool askable, installs, reopens, settingsFail;
 
   setUp(() {
     cache = Directory.systemTemp.createTempSync('sad_cache');
-    files = Directory.systemTemp.createTempSync('sad_files');
+    noBackup = Directory.systemTemp.createTempSync('sad_no_backup');
     calls = [];
-    declared = installs = true;
-    reopens = false;
+    askable = installs = true;
+    reopens = settingsFail = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
           calls.add(call.method);
@@ -56,10 +57,13 @@ void main() {
               'packageName': 'com.example.app',
               'build': 7,
               'cacheDir': cache.path,
-              'filesDir': files.path,
-              'canAskToReopen': declared,
+              'noBackupDir': noBackup.path,
+              'canAskToReopen': askable,
             },
             'canRequestInstalls' => installs,
+            'openReopenSettings' when settingsFail => throw PlatformException(
+              code: 'error',
+            ),
             'canReopenAfterUpdate' || 'openReopenSettings' => reopens,
             _ => null,
           };
@@ -68,7 +72,7 @@ void main() {
 
   tearDown(() {
     cache.deleteSync(recursive: true);
-    files.deleteSync(recursive: true);
+    noBackup.deleteSync(recursive: true);
   });
 
   Future<void> pump(
@@ -136,10 +140,9 @@ void main() {
     expect(find.text(_title), findsNothing);
   });
 
-  testWidgets('does not ask when the app does not declare the permission', (
-    tester,
-  ) async {
-    declared = false;
+  testWidgets('does not ask where Android cannot help', (tester) async {
+    // Not declared, below Android 12, or Android Go.
+    askable = false;
     await pump(tester);
     expect(find.text(_title), findsNothing);
   });
@@ -186,6 +189,33 @@ void main() {
     expect(find.text(_title), findsOneWidget);
   });
 
+  testWidgets('a device without the setting screen breaks nothing', (
+    tester,
+  ) async {
+    settingsFail = true;
+    await pump(tester);
+    await tester.tap(find.text('Allow'));
+    await tester.pump();
+    expect(find.text(_title), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('shouldAskToReopen is true only when asking helps', () async {
+    Future<bool> ask() =>
+        _Distribution(supabase, null, null).shouldAskToReopen();
+    expect(await ask(), isTrue);
+    for (final change in <void Function()>[
+      () => askable = false,
+      () => installs = false,
+      () => reopens = true,
+    ]) {
+      askable = installs = true;
+      reopens = false;
+      change();
+      expect(await ask(), isFalse);
+    }
+  });
+
   testWidgets('is off by default', (tester) async {
     await pump(tester, askToReopen: false);
     expect(find.text(_title), findsNothing);
@@ -216,7 +246,7 @@ void main() {
     expect(calls, contains('openReopenSettings'));
 
     // The default text, the longest, at twice the size.
-    files
+    noBackup
       ..deleteSync(recursive: true)
       ..createSync();
     await pump(tester);

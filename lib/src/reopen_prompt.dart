@@ -38,9 +38,6 @@ class ReopenPrompt extends StatefulWidget {
 }
 
 class _ReopenPromptState extends State<ReopenPrompt> {
-  // appInfo is private to SupabaseAppDistribution; the same channel answers.
-  static const _channel = MethodChannel('supabase_app_distribution');
-
   // Written once the user answers; `null` while there is nothing to ask.
   File? _mark;
 
@@ -53,17 +50,8 @@ class _ReopenPromptState extends State<ReopenPrompt> {
   Future<void> _ask() async {
     try {
       final d = widget.distribution;
-      // Without "Install unknown apps", Android asks through its own screens,
-      // and the last one has an "Open" button.
-      if (!await d.canRequestInstalls() || await d.canReopenAfterUpdate()) {
-        return;
-      }
-      final info = await _channel.invokeMapMethod<String, Object?>('appInfo');
-      if (info?['canAskToReopen'] != true) return;
-      // The files, not the cache: clearing the cache must not ask again.
-      final mark = File(
-        '${info!['filesDir']}/supabase_app_distribution_reopen_asked',
-      );
+      if (!await d.shouldAskToReopen()) return;
+      final mark = await reopenAnswer(d);
       // Sync: one tiny file, read once per start.
       if (!mark.existsSync() && mounted) setState(() => _mark = mark);
     } on Object catch (e) {
@@ -81,7 +69,12 @@ class _ReopenPromptState extends State<ReopenPrompt> {
     } on FileSystemException catch (e) {
       debugPrint('supabase_app_distribution: could not save the answer: $e');
     }
-    if (allow) await widget.distribution.openReopenSettings();
+    if (!allow) return;
+    try {
+      await widget.distribution.openReopenSettings();
+    } on PlatformException catch (e) {
+      debugPrint('supabase_app_distribution: could not open the setting: $e');
+    }
   }
 
   @override
@@ -91,21 +84,23 @@ class _ReopenPromptState extends State<ReopenPrompt> {
         _mark != null &&
         MediaQuery.viewInsetsOf(context).bottom == 0;
     // The same tree whether the prompt shows or not, as in UpdateGate.
-    return Column(
-      children: [
-        Expanded(
-          child: MediaQuery.removePadding(
-            context: context,
-            removeBottom: show,
-            child: widget.child,
+    return LayoutBuilder(
+      builder: (context, constraints) => Column(
+        children: [
+          Expanded(
+            child: MediaQuery.removePadding(
+              context: context,
+              removeBottom: show,
+              child: widget.child,
+            ),
           ),
-        ),
-        if (show) _prompt(),
-      ],
+          if (show) _prompt(constraints.maxHeight / 2),
+        ],
+      ),
     );
   }
 
-  Widget _prompt() {
+  Widget _prompt(double maxHeight) {
     final theme = Theme.of(context);
     final texts = widget.texts;
     return Material(
@@ -114,9 +109,7 @@ class _ReopenPromptState extends State<ReopenPrompt> {
         top: false,
         // Scrolls instead of pushing the app off a small screen with large text.
         child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height / 2,
-          ),
+          constraints: BoxConstraints(maxHeight: maxHeight),
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: Column(

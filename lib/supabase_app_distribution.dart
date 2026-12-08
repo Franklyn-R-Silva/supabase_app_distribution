@@ -6,5 +6,5 @@
 library;
 
 export 'src/release_manifest.dart';
-export 'src/supabase_app_distribution.dart';
+export 'src/supabase_app_distribution.dart' hide reopenAnswer;
 export 'src/update_gate.dart';

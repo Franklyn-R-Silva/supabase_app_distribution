@@ -577,13 +577,35 @@ class SupabaseAppDistribution {
       _isAndroid &&
       (await _channel.invokeMethod<bool>('canReopenAfterUpdate') ?? false);
 
-  /// Opens this app's "Display over other apps" setting and answers, once
-  /// the user is back, whether the app may reopen itself now.
+  /// Opens the "Display over other apps" setting and answers, once the user
+  /// is back, whether the app may reopen itself now.
   ///
-  /// Opens nothing and answers [canReopenAfterUpdate] at once when it is
-  /// already `true`, or when the setting cannot help: the app does not
-  /// declare `SYSTEM_ALERT_WINDOW`, or the device runs Android Go.
+  /// Android 10 opens this app's page; Android 11+ opens the list of apps,
+  /// where the user picks this one. Opens nothing and answers
+  /// [canReopenAfterUpdate] at once when it is already `true`, or when the
+  /// setting cannot help: the app does not declare `SYSTEM_ALERT_WINDOW`, the
+  /// device runs Android Go, or it has no such screen.
   Future<bool> openReopenSettings() async =>
       _isAndroid &&
       (await _channel.invokeMethod<bool>('openReopenSettings') ?? false);
+
+  /// Whether asking the user for "Display over other apps" helps now, for an
+  /// app that draws its own prompt instead of `UpdateGate.askToReopen`.
+  ///
+  /// `true` only when updates are silent (Android 12+, "Install unknown
+  /// apps" allowed, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` kept), the app
+  /// declares `SYSTEM_ALERT_WINDOW`, the device is not Android Go, and the
+  /// app cannot reopen yet. Remembering that the user was asked is up to the
+  /// app.
+  Future<bool> shouldAskToReopen() async =>
+      _isAndroid &&
+      (await _info)['canAskToReopen'] == true &&
+      await canRequestInstalls() &&
+      !await canReopenAfterUpdate();
 }
+
+/// Where `UpdateGate.askToReopen` keeps its answer; package-internal, hidden
+/// from the export.
+Future<File> reopenAnswer(SupabaseAppDistribution d) async => File(
+  '${(await d._info)['noBackupDir']}/supabase_app_distribution_reopen_asked',
+);
