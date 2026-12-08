@@ -141,8 +141,12 @@ Every PR runs these, and a PR is merged only when they are green:
 
 | Check | What it runs |
 |---|---|
-| `check` | format, `flutter analyze --fatal-infos`, `flutter pub publish --dry-run`, the Dart suite |
-| `sql` | `tool/test_sql.sh`, when `supabase/` or the script changes |
+| `check` | format, `flutter analyze --fatal-infos`, `flutter pub publish --dry-run` |
+| `test (stable)`, `test (beta)` | the Dart suite on both channels |
+| `min Flutter (3.44.0)` | analyze and the Dart suite on the oldest Flutter the pubspec allows |
+| `pana` | pub.dev's score; any lost point fails |
+| `sql` | `tool/test_sql.sh` on Postgres 17 |
+| `dependency review` | blocks a PR that brings in a dependency with a known vulnerability |
 
 Actions in `.github/workflows/` are pinned to a full commit SHA with the version
 as a trailing comment (`uses: owner/action@<sha> # vX.Y.Z`); Dependabot keeps
