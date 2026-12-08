@@ -888,16 +888,16 @@ class Publisher {
     ReleaseManifest? published, {
     required bool allowNewKey,
   }) async {
+    final fleet = published?.signingCertSha256;
+    final pin = configured == null ? null : normalizeFingerprint(configured);
     // Source to key. Both hold: a pin in pubspec.yaml pasted from a refused
     // APK (or the debug key) must not override the key installed apps have,
     // which comes first, as the one Android compares.
     final pins = {
-      'the published release, the key installed apps have':
-          ?published?.signingCertSha256,
-      if (configured != null)
-        'signing_sha256 in pubspec.yaml': normalizeFingerprint(configured),
+      'the published release, the key installed apps have': ?fleet,
+      'signing_sha256 in pubspec.yaml': ?pin,
     };
-    if (configured != null && pins.values.last.length != 64) {
+    if (pin != null && pin.length != 64) {
       throw const PublishException(
         'signing_sha256 in pubspec.yaml is not a SHA-256 (64 hex digits, '
         'colons allowed).',
@@ -931,9 +931,20 @@ class Publisher {
       );
       return cert;
     }
+    final found = normalizeFingerprint(cert);
+    // Only the pin is stale: the fleet keeps its key, nothing to allow.
+    if (pin != null &&
+        pin != found &&
+        fleet != null &&
+        normalizeFingerprint(fleet) == found) {
+      throw PublishException(
+        'signing_sha256 in pubspec.yaml is $pin, but the APK and the '
+        'installed apps have\n$found: set it to that key, or remove it.',
+      );
+    }
     final mismatch = [
-      for (final MapEntry(key: source, value: pin) in pins.entries)
-        ?explainSigningMismatch(pinned: pin, found: cert, pinSource: source),
+      for (final MapEntry(key: source, value: key) in pins.entries)
+        ?explainSigningMismatch(pinned: key, found: cert, pinSource: source),
     ].firstOrNull;
     if (mismatch == null) {
       out.writeln('Signing key OK (${cert.substring(0, 16)}…).');
@@ -943,7 +954,7 @@ class Publisher {
       out.writeln(
         'warning: --allow-new-signing-key: publishing key $cert; apps signed '
         'with the old key must be uninstalled and reinstalled by hand.'
-        '${configured != null ? '\nUpdate signing_sha256 in pubspec.yaml.' : ''}',
+        '${pin != null && pin != found ? '\nUpdate signing_sha256 in pubspec.yaml.' : ''}',
       );
     }
     return cert;

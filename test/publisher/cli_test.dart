@@ -1039,13 +1039,17 @@ supabase_app_distribution:
     pubspec(pinned('not-a-sha'));
     expect(await run(['--notes', 'x']), 1);
     expect(err.toString(), contains('signing_sha256 in pubspec.yaml is not'));
+    // Only the pin is stale: nothing to allow.
     pubspec(pinned(keyA));
-    expect(await run(['--notes', 'x'], cert: keyB), 1);
+    expect(
+      await run(['--notes', 'x', '--allow-new-signing-key'], cert: keyB),
+      1,
+    );
     expect(
       err.toString(),
-      allOf(
-        contains('expected: $keyA (signing_sha256 in pubspec.yaml)'),
-        contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE'),
+      contains(
+        'signing_sha256 in pubspec.yaml is $keyA, but the APK and the '
+        'installed apps have\n$keyB: set it to that key, or remove it.',
       ),
     );
     // The pin pasted from the refused APK: the fleet still runs keyB.
@@ -1069,6 +1073,8 @@ supabase_app_distribution:
       reason: '$err',
     );
     expect(fake.manifest(latest).signingCertSha256, keyA);
+    // The pin already has the new key.
+    expect(out.toString(), isNot(contains('Update signing_sha256')));
     expect(await run(['--notes', 'x']), 0, reason: '$err');
     expect(out.toString(), contains('Signing key OK'));
   });
