@@ -82,19 +82,18 @@ Widget _crossFade(
   );
 }
 
-/// Progress drawn by [build], gliding between values when the theme asks,
-/// and still when the system removes animations.
+/// Progress drawn by [build], gliding between values when the theme asks.
 Widget _glide(
   BuildContext context,
   UpdateGateTheme t,
   double? value,
   Widget Function(double? value) build,
 ) {
-  final still = MediaQuery.disableAnimationsOf(context);
-  // An unknown progress spins whatever the system asks: drawn full instead,
-  // as after the download.
-  if (value == null) return build(still ? 1 : null);
-  if (t.animateProgress != true || still) return build(value);
+  if (value == null ||
+      t.animateProgress != true ||
+      MediaQuery.disableAnimationsOf(context)) {
+    return build(value);
+  }
   return TweenAnimationBuilder<double>(
     tween: Tween(end: value),
     duration: t.transitionDuration ?? const Duration(milliseconds: 250),
@@ -146,8 +145,7 @@ Widget _status(
       children: [
         Semantics(liveRegion: true, child: Text(label)),
         const SizedBox(height: 8),
-        // The text says the same: one announcement, not two.
-        ExcludeSemantics(child: _bar(context, t, _value(u), label)),
+        _bar(context, t, _value(u), label),
         const SizedBox(height: 8),
       ],
     );
@@ -160,12 +158,8 @@ Widget _status(
       if (failed)
         Semantics(
           liveRegion: true,
-          // Cut short, so a long error (an http one with the APK's link)
-          // leaves the buttons on screen at large text; read out in full.
           child: Text(
             texts.error(u.error!),
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
             textAlign: blocking ? TextAlign.center : TextAlign.start,
             style: TextStyle(color: errorColor).merge(t.errorStyle),
           ),
@@ -340,11 +334,8 @@ class _BannerState extends State<_Banner> {
       UpdateStep.failed => (
         Semantics(
           liveRegion: true,
-          // Cut short, as on the standard banner.
           child: Text(
             texts.error(u.error!),
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
             style: TextStyle(color: errorColor).merge(t.errorStyle),
           ),
         ),
