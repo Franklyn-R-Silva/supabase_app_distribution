@@ -35,7 +35,8 @@ who may publish live in the Supabase project you already run.
 An optional update is a banner below the app: it shows the size and the
 release notes, then the download, then hands the APK to Android's installer.
 A required one replaces the app until it is installed. Both follow the app's
-Material theme.
+Material theme, and an `UpdateGateTheme` restyles them: colors, fonts, the
+progress bar, motion, and a compact one-line or floating-pill layout.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/update-flow.gif" alt="A notes app on a phone: a teal banner appears at the bottom reading Version 1.4.0 is available (31.1 MB) with two release notes and the buttons Not now and Update; Update is tapped, the banner counts the download up to 100% with a progress bar, then shows Installing the update" width="300">
@@ -142,8 +143,9 @@ runApp(MaterialApp(
 
 `UpdateGate` checks when the app starts and each time it comes back to the
 foreground. An optional update shows a banner with "Update" and "Not now". A
-required one replaces the app with a screen that cannot be dismissed. To draw
-your own UI, pass `bannerBuilder` and `requiredBuilder`.
+required one replaces the app with a screen that cannot be dismissed. To
+restyle them, add an `UpdateGateTheme`; to draw your own UI, pass
+`bannerBuilder` and `requiredBuilder`.
 → [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md)
 
 ## Bucket, folder and build
@@ -273,7 +275,7 @@ A hand edit in Supabase Studio is read leniently: `"12"` is accepted as build
 | | |
 |---|---|
 | [Publishing](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md) | The command, credentials, the build number, the build, the signing lock, release notes, every flag, CI, rolling back, errors |
-| [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md) | `SupabaseAppDistribution`, `UpdateGate` and its texts, your own UI, a custom bucket and folder, Android permissions, silent updates |
+| [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md) | `SupabaseAppDistribution`, `UpdateGate` and its texts, styling, your own UI, a custom bucket and folder, Android permissions, silent updates |
 | [Supabase setup](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/supabase-setup.md) | The SQL, the bucket name, adding and revoking publishers, file size, why not `service_role` |
 | [Migrating from a hand-written script](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/migrating.md) | Moving an app and its installed devices from your own publish script and update checker |
 

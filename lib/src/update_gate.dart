@@ -7,6 +7,9 @@ import 'package:flutter/material.dart';
 import 'release_manifest.dart';
 import 'reopen_prompt.dart';
 import 'supabase_app_distribution.dart';
+import 'update_gate_theme.dart';
+
+part 'update_gate_ui.dart';
 
 /// The texts of [UpdateGate]; English by default, override any of them.
 class UpdateTexts {
@@ -25,6 +28,8 @@ class UpdateTexts {
     this.reopenBody = _reopenBody,
     this.reopenAllow = 'Allow',
     this.reopenLater = 'Not now',
+    this.shortVersion = _shortVersion,
+    this.percent = _percentText,
   });
 
   /// Banner title of an optional update.
@@ -72,6 +77,13 @@ class UpdateTexts {
       'again by itself afterwards, pick this app on the next screen and turn '
       'on "Display over other apps".';
 
+  /// Version and size on the compact banner's one line, such as
+  /// `1.4.0 (31.1 MB)`; screen readers read [available] instead.
+  final String Function(ReleaseManifest release) shortVersion;
+
+  /// Download progress next to the minimal pill's ring, such as `62%`.
+  final String Function(int percent) percent;
+
   static String _size(ReleaseManifest r) => r.sizeBytes > 0
       ? ' (${(r.sizeBytes / 1024 / 1024).toStringAsFixed(1)} MB)'
       : '';
@@ -84,6 +96,10 @@ class UpdateTexts {
 
   static String _downloading(int? percent) =>
       'Downloading the update…${percent == null ? '' : ' $percent%'}';
+
+  static String _shortVersion(ReleaseManifest r) => '${r.semver}${_size(r)}';
+
+  static String _percentText(int percent) => '$percent%';
 
   static String _error(Object e) =>
       e is UpdateException ? e.message : 'The update failed. Try again.';
@@ -111,6 +127,7 @@ class UpdateGate extends StatefulWidget {
     this.bannerBuilder,
     this.requiredBuilder,
     this.askToReopen = false,
+    this.theme,
   });
 
   /// Where the releases come from.
@@ -163,6 +180,10 @@ class UpdateGate extends StatefulWidget {
   /// [SupabaseAppDistribution.shouldAskToReopen] and
   /// [SupabaseAppDistribution.openReopenSettings].
   final bool askToReopen;
+
+  /// The look of the built-in UI, over the [UpdateGateTheme] in
+  /// `ThemeData.extensions`, field by field.
+  final UpdateGateTheme? theme;
 
   @override
   State<UpdateGate> createState() => _UpdateGateState();
@@ -280,7 +301,13 @@ class _UpdateGateState extends State<UpdateGate> {
 
   Future<void> _update() async {
     final release = _release;
-    if (release == null || _busy || !mounted) return;
+    // A banner hidden with "Not now" stays tappable while it animates away.
+    if (release == null ||
+        _busy ||
+        !mounted ||
+        (!_required && _dismissedBuild == release.build)) {
+      return;
+    }
     _busy = true;
     setState(() {
       _step = UpdateStep.downloading;
@@ -316,9 +343,17 @@ class _UpdateGateState extends State<UpdateGate> {
   @override
   Widget build(BuildContext context) {
     final release = _release;
+    final theme =
+        Theme.of(context).extension<UpdateGateTheme>()?.merge(widget.theme) ??
+        widget.theme ??
+        const UpdateGateTheme();
     if (release != null && _required) {
       return widget.requiredBuilder?.call(context, _state(release)) ??
-          _blockingScreen(release);
+          _RequiredScreen(
+            update: _state(release),
+            texts: widget.texts,
+            t: theme,
+          );
     }
 
     final show =
@@ -326,27 +361,58 @@ class _UpdateGateState extends State<UpdateGate> {
         _dismissedBuild != release.build &&
         // Behind the keyboard it would only steal height from the app.
         MediaQuery.viewInsetsOf(context).bottom == 0;
-    // The same tree whether the banner shows or not, so the app (and its
-    // navigator) is never rebuilt from scratch.
+    // The built-in minimal pill floats over the app, in no layout space.
+    final floating =
+        widget.bannerBuilder == null &&
+        theme.layout == UpdateBannerLayout.minimal;
+    final banner = _showHide(
+      context,
+      // The theme styles only the built-in UI: a builder's banner shows at once.
+      widget.bannerBuilder == null ? theme : const UpdateGateTheme(),
+      show
+          ? widget.bannerBuilder?.call(context, _state(release)) ??
+                _Banner(update: _state(release), texts: widget.texts, t: theme)
+          : null,
+      floating: floating,
+    );
+    // The pill floats over the app, in no layout space, and above the reopen
+    // prompt, which would otherwise sit under it.
+    final app = Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.child,
+        if (floating)
+          SafeArea(
+            child: Padding(
+              padding: theme.minimalMargin ?? const EdgeInsets.all(16),
+              child: Align(
+                alignment:
+                    theme.minimalAlignment ?? AlignmentDirectional.bottomEnd,
+                child: banner,
+              ),
+            ),
+          ),
+      ],
+    );
+    // The same tree whether the banner shows or not, and in every layout, so
+    // the app (and its navigator) is never rebuilt from scratch.
     return Column(
       children: [
         Expanded(
           child: MediaQuery.removePadding(
             context: context,
-            removeBottom: show,
+            removeBottom: show && !floating,
             child: widget.askToReopen
                 ? ReopenPrompt(
                     distribution: widget.distribution,
                     texts: widget.texts,
                     ready: _checked,
-                    child: widget.child,
+                    child: app,
                   )
-                : widget.child,
+                : app,
           ),
         ),
-        if (show)
-          widget.bannerBuilder?.call(context, _state(release)) ??
-              _banner(release),
+        if (!floating) banner,
       ],
     );
   }
@@ -372,138 +438,4 @@ class _UpdateGateState extends State<UpdateGate> {
     // a running one: install() would still run after the banner is gone.
     later: _required || _inProgress ? null : _later,
   );
-
-  Widget _banner(ReleaseManifest release) {
-    final theme = Theme.of(context);
-    return Material(
-      color: _step == UpdateStep.failed
-          ? theme.colorScheme.errorContainer
-          : theme.colorScheme.primaryContainer,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                widget.texts.available(release),
-                style: theme.textTheme.titleSmall,
-              ),
-              if (release.notes.isNotEmpty && _step == UpdateStep.idle)
-                Text(
-                  release.notes,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              const SizedBox(height: 8),
-              _status(blocking: false),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _blockingScreen(ReleaseManifest release) {
-    final theme = Theme.of(context);
-    // Replaces the navigator, so back leaves the app instead of entering it.
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Icon(
-                    Icons.system_update,
-                    size: 64,
-                    color: theme.colorScheme.primary,
-                  ),
-                  const SizedBox(height: 16),
-                  Semantics(
-                    header: true,
-                    child: Text(
-                      widget.texts.requiredTitle,
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.headlineSmall,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    widget.texts.requiredBody(release),
-                    textAlign: TextAlign.center,
-                  ),
-                  if (release.notes.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    Text(release.notes),
-                  ],
-                  const SizedBox(height: 24),
-                  _status(blocking: true),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// Progress, or the failure and the buttons.
-  Widget _status({required bool blocking}) {
-    final texts = widget.texts;
-    final theme = Theme.of(context);
-    if (_step == UpdateStep.downloading || _step == UpdateStep.installing) {
-      final label = _step == UpdateStep.installing
-          ? texts.installing
-          : texts.downloading(_percent);
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Semantics(liveRegion: true, child: Text(label)),
-          const SizedBox(height: 8),
-          LinearProgressIndicator(
-            value: _step == UpdateStep.installing || _percent == null
-                ? null
-                : _percent! / 100,
-            semanticsLabel: label,
-          ),
-          const SizedBox(height: 8),
-        ],
-      );
-    }
-    final failed = _step == UpdateStep.failed;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (failed)
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              texts.error(_error!),
-              textAlign: blocking ? TextAlign.center : TextAlign.start,
-              style: TextStyle(color: theme.colorScheme.error),
-            ),
-          ),
-        Wrap(
-          alignment: blocking ? WrapAlignment.center : WrapAlignment.end,
-          spacing: 8,
-          children: [
-            // A required update has no "later": that is what required means.
-            if (!blocking)
-              TextButton(onPressed: _later, child: Text(texts.later)),
-            FilledButton(
-              onPressed: _update,
-              child: Text(failed ? texts.retry : texts.update),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
 }
