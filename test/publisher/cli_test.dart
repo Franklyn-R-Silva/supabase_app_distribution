@@ -38,6 +38,11 @@ class FakeSupabase {
 
   /// A path that answers 200 with an HTML page, as a proxy may.
   String? proxied;
+
+  /// The Realtime broadcasts received, with the keys they came with, and
+  /// the status they get.
+  final broadcasts = <Map<String, Object?>>[];
+  int broadcastStatus = 202;
   final _uploads =
       <({String key, String type, int length, BytesBuilder data})>[];
 
@@ -94,6 +99,13 @@ class FakeSupabase {
             : reply(400, '{"error":"invalid_grant"}');
       case 'POST' when path == '/rest/v1/rpc/app_distribution_is_publisher':
         return reply(200, '$publisher');
+      case 'POST' when path == '/realtime/v1/api/broadcast':
+        broadcasts.add({
+          'apikey': r.headers.value('apikey'),
+          'authorization': r.headers.value('authorization'),
+          'body': jsonDecode(utf8.decode(body)),
+        });
+        return reply(broadcastStatus);
       case 'GET' when path.startsWith(public):
         final key = path.substring(public.length);
         final nonce = r.uri.queryParameters.containsKey('cacheNonce');
@@ -540,7 +552,69 @@ supabase_app_distribution:
         contains('Would set the pubspec.yaml version to 1.0.0+8'),
         contains('Would run: flutter build apk --release'),
         contains('"build": 8'),
+        contains(
+          'Would broadcast "release" on the Realtime topic '
+          'app_distribution:$folder.',
+        ),
         contains('nothing was built, edited or uploaded'),
+      ),
+    );
+  });
+
+  test('tells the apps listening for releases once latest.json moved, '
+      'unless --no-notify', () async {
+    pubspec();
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+
+    expect(fake.broadcasts, [
+      {
+        'apikey': 'anon',
+        'authorization': 'Bearer user-token',
+        'body': {
+          'messages': [
+            {
+              'topic': 'app_distribution:$folder',
+              'event': 'release',
+              'payload': <String, Object?>{},
+            },
+          ],
+        },
+      },
+    ]);
+    expect(
+      fake.log.indexOf('POST /realtime/v1/api/broadcast'),
+      greaterThan(
+        fake.log.indexOf(
+          'POST /storage/v1/object/downloads_app/$folder/'
+          'latest.json',
+        ),
+      ),
+    );
+    expect(
+      out.toString(),
+      contains('Notified the apps listening on the Realtime topic'),
+    );
+
+    expect(await run(['--notes', 'y', '--no-notify']), 0, reason: '$err');
+    expect(fake.manifest('downloads_app/$folder/latest.json').build, 4);
+    expect(fake.broadcasts, hasLength(1));
+  });
+
+  test('a failed Realtime notice only warns: the release is out', () async {
+    pubspec();
+    fake.broadcastStatus = 500;
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+
+    expect(fake.manifest('downloads_app/$folder/latest.json').build, 3);
+    expect(fake.broadcasts, hasLength(1));
+    expect(
+      out.toString(),
+      allOf(
+        contains(
+          'warning: the Realtime notice on app_distribution:$folder failed: '
+          'Realtime answered HTTP 500.',
+        ),
+        contains('apps find it on their next check'),
       ),
     );
   });
@@ -1426,10 +1500,12 @@ supabase_app_distribution:
       expect(release.rolloutPercent, isNull);
       expect(fake.objects[latestKey], before);
       expect(out.toString(), contains('Published 1.1.0+3 to 10% of devices.'));
+      expect(fake.broadcasts, hasLength(1));
 
       expect(await run(['rollout', '50']), 0, reason: '$err');
       expect(fake.manifest(candidateKey).rolloutPercent, 50);
       expect(fake.objects[latestKey], before);
+      expect(fake.broadcasts, hasLength(2));
       // Only up: halt is the way back.
       expect(await run(['rollout', '30']), 1);
       expect(err.toString(), contains('A rollout only goes up'));
@@ -1437,10 +1513,12 @@ supabase_app_distribution:
       expect(out.toString(), contains('Already at 50%'));
       expect(fake.manifest(candidateKey).rolloutPercent, 50);
       expect(fake.objects[latestKey], before);
+      expect(fake.broadcasts, hasLength(2));
 
-      expect(await run(['promote']), 0, reason: '$err');
+      expect(await run(['promote', '--no-notify']), 0, reason: '$err');
       expect(fake.manifest(latestKey).toJson(), release.toJson());
       expect(fake.objects.containsKey(candidateKey), isFalse);
+      expect(fake.broadcasts, hasLength(2));
     });
 
     test('rollout 100 promotes, keeping a forced update latest.json gained '
@@ -1458,6 +1536,7 @@ supabase_app_distribution:
         ),
       );
       expect(await run(['rollout', '100']), 0, reason: '$err');
+      expect(fake.broadcasts, hasLength(2));
       final latest = fake.manifest(latestKey);
       expect(latest.version, '1.1.0+3');
       expect(latest.minSupportedBuild, 2);
@@ -1515,6 +1594,8 @@ supabase_app_distribution:
       fake.objects[candidateKey] = utf8.encode('{"build": ');
       expect(await run(['halt']), 0, reason: '$err');
       expect(fake.objects.containsKey(candidateKey), isFalse);
+      // Only the publish told the apps: a halt has nothing to offer.
+      expect(fake.broadcasts, hasLength(1));
     });
 
     test('rollout and promote write nothing when a pointer moved while they '

@@ -23,6 +23,10 @@ class FakeDistribution implements SupabaseAppDistribution {
   final installing = Completer<void>();
   int installs = 0;
 
+  /// What releaseNotices() streams; `hasListener` tells whether the gate
+  /// listens.
+  final notices = StreamController<void>.broadcast();
+
   @override
   Future<ReleaseManifest?> checkForUpdate() {
     checks++;
@@ -50,6 +54,9 @@ class FakeDistribution implements SupabaseAppDistribution {
     installs++;
     return installing.future;
   }
+
+  @override
+  Stream<void> releaseNotices() => notices.stream;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

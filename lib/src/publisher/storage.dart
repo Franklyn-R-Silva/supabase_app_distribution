@@ -447,6 +447,37 @@ class Storage {
     }
   });
 
+  /// Sends the Realtime Broadcast [event] on the public [topic], with an
+  /// empty payload, through the REST endpoint and the credentials in use.
+  ///
+  /// One attempt, given 10 s, and no retry: the release is out already, and
+  /// the apps find it on their next check anyway.
+  Future<void> broadcast(String topic, String event) {
+    Future<void> send() async {
+      final response = await _open(
+        'POST',
+        Uri.parse('$url/realtime/v1/api/broadcast'),
+        {..._auth, 'content-type': 'application/json'},
+        utf8.encode(
+          jsonEncode({
+            'messages': [
+              {'topic': topic, 'event': event, 'payload': <String, Object?>{}},
+            ],
+          }),
+        ),
+      );
+      final body = await _read(response);
+      // 202 Accepted, empty, is the only success.
+      if (response.statusCode != 202) {
+        throw PublishException(
+          'Realtime answered HTTP ${response.statusCode}. ${cut(body)}',
+        );
+      }
+    }
+
+    return send().timeout(const Duration(seconds: 10));
+  }
+
   Future<HttpClientResponse> _open(
     String method,
     Uri uri,
