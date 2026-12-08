@@ -50,6 +50,10 @@ configuration file are required.
    [Supabase setup](supabase-setup.md).
 5. Try it: `dart run supabase_app_distribution --dry-run`.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/publish.gif" alt="dart run supabase_app_distribution --dry-run in a terminal: it reads the published 1.3.2+11, raises the build number to 12, checks the APK and its signing key, prints the latest.json it would upload, and ends with: nothing was built, edited or uploaded" width="860">
+</p>
+
 ## What a publish does
 
 In this order, and each step stops the publish when it fails:

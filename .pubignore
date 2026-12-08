@@ -30,6 +30,13 @@ llms.txt
 # Context7's indexing config for this repo.
 context7.json
 
+# pub.dev reads the images listed under `screenshots:` in pubspec.yaml from
+# the package. The README banner loads from GitHub, and frames/ are raw renders.
+screenshots/*
+!screenshots/states.png
+!screenshots/update-flow.gif
+!screenshots/publish.gif
+
 # Tooling for working on this repo.
 /tool/
 /supabase/test/

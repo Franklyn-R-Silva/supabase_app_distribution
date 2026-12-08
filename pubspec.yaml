@@ -13,6 +13,13 @@ topics:
   - ota
   - android
   - distribution
+screenshots:
+  - description: 'UpdateGate in four states: an optional update, its download, a failed download and the blocking screen of a required update.'
+    path: screenshots/states.png
+  - description: 'An optional update: the banner appears, Update is tapped, the download counts to 100% and Android installs it.'
+    path: screenshots/update-flow.gif
+  - description: 'dart run supabase_app_distribution --dry-run: the build number raised, the APK and signing key checked, the manifest printed.'
+    path: screenshots/publish.gif
 
 environment:
   sdk: ^3.8.0

@@ -53,6 +53,10 @@ The default folder is the real application id, including an
 `UpdateGate` checks when the app starts and every time it returns to the
 foreground.
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/states.png" alt="A notes app in four states: the optional-update banner with Not now and Update; the banner downloading at 62%; a failed download in red with Not now and Try again; and the full-screen Update required page with the notes and an Update button" width="860">
+</p>
+
 - **Optional update**: a banner below the app with the version, size, notes,
   "Update" and "Not now". "Not now" hides it until a newer release or the next
   start. While downloading, the banner shows the progress.

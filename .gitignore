@@ -31,3 +31,6 @@ pubspec.lock
 .flutter-plugins-dependencies
 /build/
 /coverage/
+
+# Raw frames rendered by tool/capture_media_test.dart
+screenshots/frames/
