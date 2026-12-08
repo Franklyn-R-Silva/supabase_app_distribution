@@ -6,6 +6,6 @@
 library;
 
 export 'src/release_manifest.dart';
-export 'src/supabase_app_distribution.dart' hide reopenAnswer;
+export 'src/supabase_app_distribution.dart' hide lockHeartbeat, reopenAnswer;
 export 'src/update_gate.dart';
 export 'src/update_gate_theme.dart';
