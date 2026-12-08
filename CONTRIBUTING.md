@@ -82,6 +82,10 @@ supabase/
   test/                  # The SQL suite
 tool/
   test_sql.sh            # Runs the SQL suite on Postgres 17 in Docker
+  capture_media_test.dart  # Renders the README frames (run by hand)
+  build_media.py         # Turns those frames into the README GIFs and PNG
+  banner.html            # The README banner and social preview
+screenshots/  # The README images; pub.dev shows those under `screenshots:`
 example/      # An app that checks for updates and installs them
 docs/         # The guides the README links to
 ```
@@ -95,6 +99,20 @@ A bug fix gets a test that fails without the fix.
 - **SQL**: `supabase/test/` stubs what Supabase provides (the roles,
   `auth.jwt()`, Storage's tables) and installs `supabase/app_distribution.sql`
   twice, then runs sections of `assert`s. Add yours to the matching section.
+
+### Updating the README media
+
+Every image in the README is rendered from the package's code, so it matches
+it: `UpdateGate` itself, and the publisher's real `--dry-run` output. After a
+visual change, from the repository root:
+
+```sh
+flutter test tool/capture_media_test.dart  # renders the frames (needs DejaVu Sans Mono)
+python3 tool/build_media.py                # builds the GIFs and the PNG (needs Pillow)
+```
+
+The banner is `tool/banner.html`; the command that renders it is in its first
+lines.
 
 ### Guidelines
 

@@ -1,7 +1,9 @@
-<h1 align="center">supabase_app_distribution</h1>
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/banner.png" alt="supabase_app_distribution: Firebase App Distribution for Android, in your own Supabase" width="860">
+</h1>
 
 <p align="center">
-  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.32.0-blue" alt="Flutter SDK"></a>
+  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.44.0-blue" alt="Flutter SDK"></a>
   <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml"><img src="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
   <a href="https://www.bestpractices.dev/projects/17700"><img src="https://www.bestpractices.dev/projects/17700/badge" alt="OpenSSF Best Practices"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
@@ -15,6 +17,7 @@ No Play Store and no Firebase project: the APK, its manifest and the list of
 who may publish live in the Supabase project you already run.
 
 <p align="center">
+  <a href="#how-it-looks">How it looks</a> ·
   <a href="#five-minute-setup">Setup</a> ·
   <a href="#bucket-folder-and-build">Bucket, folder and build</a> ·
   <a href="#forcing-an-update">Forcing an update</a> ·
@@ -22,6 +25,21 @@ who may publish live in the Supabase project you already run.
   <a href="#limits">Limits</a> ·
   <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/tree/main/docs">Documentation</a> ·
   <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/CHANGELOG.md">Changelog</a>
+</p>
+
+## How it looks
+
+An optional update is a banner below the app: it shows the size and the
+release notes, then the download, then hands the APK to Android's installer.
+A required one replaces the app until it is installed. Both follow the app's
+Material theme.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/update-flow.gif" alt="A notes app on a phone: a teal banner appears at the bottom reading Version 1.4.0 is available (31.1 MB) with two release notes and the buttons Not now and Update; Update is tapped, the banner counts the download up to 100% with a progress bar, then shows Installing the update" width="300">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/states.png" alt="The same notes app in four states: the optional-update banner with Not now and Update; the banner downloading at 62%; a failed download in red reading The downloaded file is incomplete, with Not now and Try again; and the full-screen Update required page with the notes and an Update button" width="860">
 </p>
 
 ## Five-minute setup
@@ -102,7 +120,12 @@ Finally it checks that the public URL serves the APK. Commit the
 The release notes come from `--notes "..."` or from the version's section of
 `CHANGELOG.md`; without either, the publish stops. The semver is yours to
 edit; only the build number moves by itself. To see what would be published
-first, add `--dry-run`.
+first, add `--dry-run`:
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Franklyn-R-Silva/supabase_app_distribution/main/screenshots/publish.gif" alt="dart run supabase_app_distribution --dry-run in a terminal: it reads the published 1.3.2+11, raises the build number to 12, checks the APK and its signing key, prints the latest.json it would upload, and ends with: nothing was built, edited or uploaded" width="860">
+</p>
+
 → [Publishing](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md)
 
 ### 6. Add the widget
