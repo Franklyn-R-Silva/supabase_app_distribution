@@ -1380,7 +1380,8 @@ supabase_app_distribution:
       assets('    - assets/\n    - .env.example\n');
       expect(await run(['--notes', 'x']), 0, reason: '$err');
 
-      dotEnv('SUPABASE_ANON_KEY=anon\nSUPABASE_PUBLISHER_PASSWORD=\n');
+      // A placeholder is no password.
+      dotEnv('SUPABASE_ANON_KEY=anon\nSUPABASE_PUBLISHER_PASSWORD= # in CI\n');
       assets('    - .env\n');
       expect(await run(['--notes', 'y']), 0, reason: '$err');
       expect(builds, hasLength(2));

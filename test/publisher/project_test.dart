@@ -14,6 +14,8 @@ export SUPABASE_ANON_KEY="abc.def=="
 SUPABASE_PUBLISHER_EMAIL = 'me@example.com'
 SUPABASE_PUBLISHER_PASSWORD="pa#ss" # the CI publisher
 SUPABASE_SERVICE_ROLE_KEY=key # unused
+PLACEHOLDER= # set in CI
+HASHED=#abc
 not a pair
 =novalue
 ''');
@@ -23,6 +25,8 @@ not a pair
         'SUPABASE_PUBLISHER_EMAIL': 'me@example.com',
         'SUPABASE_PUBLISHER_PASSWORD': 'pa#ss',
         'SUPABASE_SERVICE_ROLE_KEY': 'key',
+        'PLACEHOLDER': '',
+        'HASHED': '#abc',
       });
     });
 

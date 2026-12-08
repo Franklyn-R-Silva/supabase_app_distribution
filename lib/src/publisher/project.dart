@@ -49,13 +49,14 @@ Map<String, String> parseDotEnv(String text) {
     // Split on the first '=' only: JWT keys end in '=' padding.
     final cut = line.indexOf('=');
     if (cut <= 0) continue;
-    final value = line.substring(cut + 1).trim();
+    final rest = line.substring(cut + 1);
+    final value = rest.trim();
     // Quotes are optional, but people writing .env by hand often add them.
     // ` # ...` after a value is a comment, as Docker Compose and
-    // python-dotenv read it.
+    // python-dotenv read it; so is `KEY= # set in CI`, an empty value.
     final quoted = RegExp(r'''^(["'])(.*?)\1(\s+#.*)?$''').firstMatch(value);
     values[line.substring(0, cut).trim()] =
-        quoted?[2] ?? value.replaceFirst(RegExp(r'\s+#.*'), '');
+        quoted?[2] ?? rest.replaceFirst(RegExp(r'\s+#.*'), '').trim();
   }
   return values;
 }
