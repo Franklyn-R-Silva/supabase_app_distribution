@@ -9,57 +9,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 
-class _FakeDistribution implements SupabaseAppDistribution {
-  _FakeDistribution(this.release);
-
-  final ReleaseManifest release;
-  Completer<File> downloading = Completer();
-  final installing = Completer<void>();
-  void Function(int received, int total)? onProgress;
-
-  @override
-  Future<ReleaseManifest?> checkForUpdate() async => release;
-
-  @override
-  Future<int> installedBuild() async => 7;
-
-  @override
-  Future<File> download(
-    ReleaseManifest release, {
-    void Function(int received, int total)? onProgress,
-  }) {
-    this.onProgress = onProgress;
-    return downloading.future;
-  }
-
-  @override
-  Future<void> install(File apk) => installing.future;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-ReleaseManifest _release({String notes = '- Faster sync', int? minBuild}) =>
-    ReleaseManifest(
-      semver: '1.1.0',
-      build: 8,
-      url: 'https://cdn.example.com/app.apk',
-      sha256: 'abc',
-      sizeBytes: 43 * 1024 * 1024,
-      notes: notes,
-      minSupportedBuild: minBuild,
-    );
+import 'fake_distribution.dart';
 
 const _failure = UpdateException(UpdateFailure.corrupted, 'Incomplete file.');
 
-Future<_FakeDistribution> _pump(
+Future<FakeDistribution> _pump(
   WidgetTester tester, {
   UpdateGateTheme? theme,
   UpdateGateTheme? app,
   ReleaseManifest? release,
   UpdateTexts texts = const UpdateTexts(),
 }) async {
-  final fake = _FakeDistribution(release ?? _release());
+  final fake = FakeDistribution(release ?? fakeRelease());
   await tester.pumpWidget(
     MaterialApp(
       theme: ThemeData(extensions: [?app]),
@@ -250,7 +211,7 @@ void main() {
   ) async {
     await _pump(
       tester,
-      release: _release(minBuild: 8),
+      release: fakeRelease(minSupportedBuild: 8),
       theme: const UpdateGateTheme(
         requiredBackgroundColor: Colors.black,
         requiredIcon: Icons.download_for_offline,
@@ -285,7 +246,7 @@ void main() {
     for (final layout in UpdateBannerLayout.values) {
       await _pump(
         tester,
-        release: _release(minBuild: 8),
+        release: fakeRelease(minSupportedBuild: 8),
         theme: UpdateGateTheme(layout: layout),
       );
       expect(find.text('app'), findsNothing);
@@ -500,7 +461,7 @@ void main() {
       await _pump(
         tester,
         theme: compact,
-        release: _release(notes: ''),
+        release: fakeRelease(notes: ''),
       );
       expect(find.text('1.1.0 (43.0 MB)'), findsOneWidget);
       expect(find.byType(TextButton), findsNothing);
@@ -737,7 +698,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           builder: (context, child) => UpdateGate(
-            distribution: _FakeDistribution(_release()),
+            distribution: FakeDistribution(fakeRelease()),
             theme: minimal.copyWith(transition: UpdateBannerTransition.size),
             bannerBuilder: (context, update) => const Text('custom'),
             child: child!,
@@ -797,7 +758,7 @@ void main() {
     await _pump(
       tester,
       theme: const UpdateGateTheme(layout: UpdateBannerLayout.compact),
-      release: _release(notes: List.filled(40, '- A change.').join('\n')),
+      release: fakeRelease(notes: List.filled(40, '- A change.').join('\n')),
     );
     await tester.tap(find.text('1.1.0 (43.0 MB)'));
     await tester.pump();

@@ -9,53 +9,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 
-class _FakeDistribution implements SupabaseAppDistribution {
-  _FakeDistribution(this.release);
-
-  ReleaseManifest? release;
-  Completer<File> downloading = Completer();
-  final installing = Completer<void>();
-  void Function(int received, int total)? onProgress;
-  bool downloaded = false;
-
-  @override
-  Future<ReleaseManifest?> checkForUpdate() async => release;
-
-  @override
-  Future<int> installedBuild() async => 7;
-
-  @override
-  Future<bool> isDownloaded(ReleaseManifest release) async => downloaded;
-
-  @override
-  Future<File> download(
-    ReleaseManifest release, {
-    void Function(int received, int total)? onProgress,
-  }) {
-    this.onProgress = onProgress;
-    return downloading.future;
-  }
-
-  @override
-  Future<void> install(File apk) => installing.future;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-ReleaseManifest _release({int build = 8, int? minSupportedBuild}) =>
-    ReleaseManifest(
-      semver: '1.1.0',
-      build: build,
-      url: 'https://cdn.example.com/app.apk',
-      sha256: 'abc',
-      minSupportedBuild: minSupportedBuild,
-    );
+import 'fake_distribution.dart';
 
 /// The state the custom UI was last built with.
 UpdateState? _shown;
 
-Future<void> _pump(WidgetTester tester, _FakeDistribution fake) async {
+Future<void> _pump(WidgetTester tester, FakeDistribution fake) async {
   _shown = null;
   Widget draw(String name, UpdateState update) {
     _shown = update;
@@ -76,16 +35,9 @@ Future<void> _pump(WidgetTester tester, _FakeDistribution fake) async {
   await tester.pump();
 }
 
-Future<void> _resume(WidgetTester tester) async {
-  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-  await tester.pump();
-  await tester.pump();
-}
-
 void main() {
   testWidgets('a custom banner goes through every step', (tester) async {
-    final fake = _FakeDistribution(_release());
+    final fake = FakeDistribution(fakeRelease());
     await _pump(tester, fake);
     expect(find.text('app'), findsOneWidget);
     expect(find.text('banner idle'), findsOneWidget);
@@ -121,7 +73,7 @@ void main() {
   testWidgets('a custom banner knows the APK is already downloaded', (
     tester,
   ) async {
-    final fake = _FakeDistribution(_release())..downloaded = true;
+    final fake = FakeDistribution(fakeRelease())..downloaded = true;
     await _pump(tester, fake);
     expect(_shown!.downloaded, isTrue);
 
@@ -133,7 +85,7 @@ void main() {
   testWidgets('a custom banner gets the failure and tries again', (
     tester,
   ) async {
-    final fake = _FakeDistribution(_release());
+    final fake = FakeDistribution(fakeRelease());
     await _pump(tester, fake);
     _shown!.update();
     await tester.pump();
@@ -156,18 +108,18 @@ void main() {
   testWidgets('later hides a custom banner until a newer build', (
     tester,
   ) async {
-    final fake = _FakeDistribution(_release());
+    final fake = FakeDistribution(fakeRelease());
     await _pump(tester, fake);
     _shown!.later!();
     await tester.pump();
     expect(find.textContaining('banner'), findsNothing);
     expect(find.text('app'), findsOneWidget);
 
-    await _resume(tester);
+    await backToForeground(tester);
     expect(find.textContaining('banner'), findsNothing);
 
-    fake.release = _release(build: 9);
-    await _resume(tester);
+    fake.release = fakeRelease(build: 9);
+    await backToForeground(tester);
     expect(find.text('banner idle'), findsOneWidget);
     expect(_shown!.release.build, 9);
   });
@@ -175,7 +127,7 @@ void main() {
   testWidgets('a custom required screen has no later and Back leaves the app', (
     tester,
   ) async {
-    final fake = _FakeDistribution(null);
+    final fake = FakeDistribution(null);
     await _pump(tester, fake);
     unawaited(
       tester
@@ -185,8 +137,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('details'), findsOneWidget);
 
-    fake.release = _release(minSupportedBuild: 8);
-    await _resume(tester);
+    fake.release = fakeRelease(minSupportedBuild: 8);
+    await backToForeground(tester);
     expect(find.text('required idle'), findsOneWidget);
     expect(find.text('details'), findsNothing);
     expect(_shown!.later, isNull);
