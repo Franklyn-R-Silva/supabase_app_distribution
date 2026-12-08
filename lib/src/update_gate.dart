@@ -323,10 +323,8 @@ class _UpdateGateState extends State<UpdateGate> {
     super.dispose();
   }
 
-  Future<void> _check() => _checking ??= _run().whenComplete(() {
-    _checking = null;
-    _schedule();
-  });
+  Future<void> _check() =>
+      _checking ??= _run().whenComplete(() => _checking = null);
 
   // After every check, so the interval counts from the end of the last one.
   void _schedule() {
