@@ -1317,12 +1317,13 @@ supabase_app_distribution:
       addBuild('1.0.0', 1, bytes: 512 * 1024);
       addBuild('1.0.0', 2, bytes: 512 * 1024);
       addBuild('1.0.0', 3);
+      addBuild('1.0.0', 4);
       publish(
-        const ReleaseManifest(semver: '1.0.0', build: 3, url: 'u', sha256: 's'),
+        const ReleaseManifest(semver: '1.0.0', build: 4, url: 'u', sha256: 's'),
       );
       final before = fake.objects.keys.toList();
 
-      expect(await run(['prune', '--keep', '1', '--dry-run']), 0);
+      expect(await run(['prune', '--keep', '2', '--dry-run']), 0);
       expect(
         out.toString(),
         allOf(
@@ -1331,19 +1332,19 @@ supabase_app_distribution:
           contains('--dry-run: nothing was deleted'),
         ),
       );
-      expect(await run(['prune', '--keep', '1'], answer: 'n'), 0);
+      expect(await run(['prune', '--keep', '2'], answer: 'n'), 0);
       expect(out.toString(), contains('Nothing was deleted.'));
       // No terminal to answer (CI, a pipe): an error, not a silent success.
-      expect(await run(['prune', '--keep', '1']), 1);
+      expect(await run(['prune', '--keep', '2']), 1);
       expect(err.toString(), contains('pass --yes'));
       expect(fake.objects.keys, before);
       expect(fake.deletes, isEmpty);
 
-      expect(await run(['prune', '--keep', '1'], answer: 'y'), 0);
-      expect(fake.objects.keys, hasLength(3));
+      expect(await run(['prune', '--keep', '2'], answer: 'y'), 0);
+      expect(fake.objects.keys, hasLength(5));
     });
 
-    test('refuses --keep 0, a missing --keep, and --keep without '
+    test('refuses --keep 0 or 1, a missing --keep, and --keep without '
         'prune', () async {
       pubspec();
       addBuild('1.0.0', 1);
@@ -1351,6 +1352,9 @@ supabase_app_distribution:
       expect(err.toString(), contains('--keep needs a positive integer'));
       expect(await run(['prune', '--yes']), 1);
       expect(err.toString(), contains('prune needs --keep'));
+      // As prune_keep: 1, below.
+      expect(await run(['prune', '--keep', '1', '--yes']), 1);
+      expect(err.toString(), contains('--keep must be 2 or more'));
       expect(await run(['--keep', '1']), 64);
       // Devices may hold the previous latest.json for 60 s after a publish.
       pubspec(
@@ -1379,14 +1383,14 @@ supabase_app_distribution:
 
     test('reads latest.json from the bucket, not a stale CDN copy', () async {
       pubspec();
-      for (var b = 11; b <= 13; b++) {
+      for (var b = 10; b <= 13; b++) {
         addBuild('1.0.0', b);
       }
-      // Rolled back to 11 a moment ago; the CDN still serves 13.
+      // Rolled back to 10 a moment ago; the CDN still serves 13.
       publish(
         const ReleaseManifest(
           semver: '1.0.0',
-          build: 11,
+          build: 10,
           url: 'u',
           sha256: 's',
         ),
@@ -1399,9 +1403,9 @@ supabase_app_distribution:
           sha256: 's',
         ).encode(),
       );
-      expect(await run(['prune', '--keep', '1', '--yes']), 0, reason: '$err');
+      expect(await run(['prune', '--keep', '2', '--yes']), 0, reason: '$err');
       expect(fake.deletes, [
-        ['$folder/1.0.0/12/app-release.apk', '$folder/1.0.0/12/release.json'],
+        ['$folder/1.0.0/11/app-release.apk', '$folder/1.0.0/11/release.json'],
       ]);
     });
 
@@ -1492,7 +1496,7 @@ supabase_app_distribution:
 
     test('also keeps the build of a staged rollout', () async {
       pubspec();
-      for (var b = 9; b <= 12; b++) {
+      for (var b = 9; b <= 13; b++) {
         addBuild('1.0.0', b);
       }
       // Rolled back to 9, with 10 rolling out to some devices.
@@ -1508,7 +1512,7 @@ supabase_app_distribution:
           rolloutPercent: 10,
         ).encode(),
       );
-      expect(await run(['prune', '--keep', '1', '--yes']), 0, reason: '$err');
+      expect(await run(['prune', '--keep', '2', '--yes']), 0, reason: '$err');
       expect(fake.deletes, [
         ['$folder/1.0.0/11/app-release.apk', '$folder/1.0.0/11/release.json'],
       ]);
@@ -1525,7 +1529,7 @@ supabase_app_distribution:
         const ReleaseManifest(semver: '1.0.0', build: 3, url: 'u', sha256: 's'),
       );
       fake.deleteReply = '[{"name": "x"}]';
-      expect(await run(['prune', '--keep', '1', '--yes']), 1);
+      expect(await run(['prune', '--keep', '2', '--yes']), 1);
       expect(err.toString(), contains('Storage deleted 1 of the 2 files'));
 
       // A proxy answering 200 with HTML after latest.json moved: exit 0, or
@@ -1538,6 +1542,78 @@ supabase_app_distribution:
       expect(await run(['--notes', 'x']), 0, reason: '$err');
       expect(fake.manifest('$base/latest.json').build, 4);
       expect(out.toString(), contains('warning: prune_keep failed'));
+    });
+
+    test('prune_keep keeps the release latest.json named before the '
+        'publish', () async {
+      pubspec(
+        'name: shop\nversion: 1.0.0+12\n'
+        'supabase_app_distribution:\n  prune_keep: 2\n',
+      );
+      addBuild('1.0.0', 11);
+      addBuild('1.0.0', 12);
+      // A publish that stopped after its APK, above the live release.
+      addBuild('1.0.0', 13, files: ['app-release.apk']);
+      publish(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 12,
+          url: 'u',
+          sha256: 's',
+        ),
+      );
+
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+
+      expect(fake.manifest('$base/latest.json').build, 14);
+      // Devices may still read latest.json -> 12 from the CDN.
+      expect(fake.deletes, [
+        ['$folder/1.0.0/11/app-release.apk', '$folder/1.0.0/11/release.json'],
+      ]);
+      expect(out.toString(), contains('keep    1.0.0/12  (previous release)'));
+    });
+
+    test('prune_keep keeps the staged rollout a publish ends', () async {
+      pubspec(
+        'name: shop\nversion: 1.0.0+3\n'
+        'supabase_app_distribution:\n  prune_keep: 2\n',
+      );
+      addBuild('1.0.0', 10);
+      addBuild('1.0.0', 11);
+      addBuild('1.0.0', 12);
+      // A publish that stopped after its APK.
+      addBuild('1.0.0', 13, files: ['app-release.apk']);
+      publish(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 11,
+          url: 'u',
+          sha256: 's',
+        ),
+      );
+      fake.objects['$base/candidate.json'] = utf8.encode(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 12,
+          url: 'u',
+          sha256: 's',
+          rolloutPercent: 10,
+        ).encode(),
+      );
+
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+
+      expect(fake.manifest('$base/latest.json').build, 14);
+      // Devices in the rollout may still read candidate.json -> 12 from the
+      // CDN for 60 s.
+      expect(fake.deletes, [
+        ['$folder/candidate.json'],
+        ['$folder/1.0.0/10/app-release.apk', '$folder/1.0.0/10/release.json'],
+      ]);
+      expect(
+        out.toString(),
+        contains('keep    1.0.0/12  (previous candidate)'),
+      );
     });
 
     test('prune_keep prunes right after latest.json moves', () async {

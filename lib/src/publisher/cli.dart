@@ -91,7 +91,7 @@ Options:
   --no-notify              Send no Realtime notice to the apps that listen
                            for releases (a publish, rollout and promote send
                            one).
-  --keep <n>               prune: how many of the newest builds stay (1 or
+  --keep <n>               prune: how many of the newest builds stay (2 or
                            more).
   --yes                    prune: delete without asking.
   -h, --help               This help.
@@ -657,6 +657,10 @@ class Publisher {
             dryRun: false,
             ask: false,
             written: {pointer: pointerJson},
+            previous: {
+              'previous release': ?published,
+              'previous candidate': ?candidate,
+            },
           );
           // Anything: an exit code now would make CI publish build + 1.
         } catch (e) {
@@ -943,6 +947,13 @@ class Publisher {
         'prune needs --keep <n>: how many of the newest builds stay.',
       );
     }
+    if (keep == 1) {
+      throw const PublishException(
+        '--keep must be 2 or more: devices may read the previous latest.json '
+        'from the CDN for up to 60 s after a publish, and its build must '
+        'still be there.',
+      );
+    }
     final app = _loadApp(options);
     final folder = app.config['folder'] ?? _applicationId();
     _checkName(folder, 'folder', allowSlash: true);
@@ -988,7 +999,8 @@ class Publisher {
   }
 
   /// Deletes every `<semver>/<build>/` folder of [folder] but the newest
-  /// [keep] and the ones a pointer names, each folder's files in one request.
+  /// [keep] and the ones a pointer, or a [previous] one, names, each folder's
+  /// files in one request.
   Future<void> _prune(
     Storage storage,
     String folder,
@@ -996,6 +1008,7 @@ class Publisher {
     required bool dryRun,
     required bool ask,
     Map<String, String> written = const {},
+    Map<String, ReleaseManifest> previous = const {},
   }) async {
     // Where devices may be sent next.
     final pointers = [
@@ -1003,6 +1016,10 @@ class Publisher {
       StorageLayout.candidate(folder),
     ];
     final pinned = <String, String>{};
+    // The pointers before a publish: the CDN may serve them for 60 s more,
+    // and after a rollback the previous latest.json was the live one, below
+    // newer folders.
+    final manifests = {...previous};
     for (final pointer in pointers) {
       // The pointer a publish just [written]; otherwise the bucket's: the CDN
       // may still serve the one before a rollback, and its build would go.
@@ -1026,7 +1043,9 @@ class Publisher {
           '(${e.message}), so nothing was deleted.',
         );
       }
-      final name = pointer.split('/').last;
+      manifests[pointer.split('/').last] = manifest;
+    }
+    for (final MapEntry(key: name, value: manifest) in manifests.entries) {
       pinned['${manifest.semver}/${manifest.build}'] = name;
       // And the folders its URLs name, per-ABI APKs included, should a hand
       // edit make them differ.

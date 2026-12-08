@@ -415,8 +415,11 @@ dart run supabase_app_distribution prune --keep 3 --yes      # no question, for 
 - Every other `<semver>/<build>/` folder goes whole: its APKs and its
   `release.json` in one request. Folders with other names, `latest.json` and
   the folders of other apps are never touched.
-- `--keep 0` is refused. Keep at least 2: a device that read `latest.json`
-  just before a publish then downloads the build it was told about.
+- `--keep 0` and `--keep 1` are refused: a device that read `latest.json`
+  just before a publish must still find the build it was told about. For the
+  same reason, the prune `prune_keep` runs after a publish always keeps the
+  build `latest.json` named before it, even below a partial or rolled-back
+  build.
 - It needs the credentials of a publish, even with `--dry-run`: only
   publishers may list the bucket. Without a terminal to ask (CI) it needs
   `--yes`.

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The prune `prune_keep` runs after a publish always keeps the build `latest.json` named before it, which devices may still read from the CDN for 60 s and which, after a rollback, sits below newer folders; `prune --keep 1` is refused, as `prune_keep: 1` already was (#105).
 - With `--no-build` or `--apk`, when pubspec.yaml lists `.env` as a Flutter asset, the publisher reads the `.env` inside the APK and refuses one that still holds `SUPABASE_PUBLISHER_PASSWORD` or `SUPABASE_SERVICE_ROLE_KEY`: an APK built before the line was removed from `.env` no longer reaches the public bucket (#105).
 - The publisher checks the APK against the key of the published release even when `signing_sha256` is set in pubspec.yaml: a pin copied from a refused APK, or the debug key, no longer lets a key the installed apps do not have through; `--allow-new-signing-key` is needed when the APK differs from either (#105).
 - Updates no longer crash the app on Android 7.0 and 7.1: the confirmation step called an Android 8 API, so every update ended in a crash there, and a required one in a loop (#102).
