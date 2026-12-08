@@ -285,12 +285,12 @@ class SupabaseAppDistributionPlugin :
                 }
                 // The real confirmation carries no URI: never grant one.
                 // Not removeFlags(): API 26, so a crash on Android 7.
-                confirm.flags = confirm.flags and (
+                confirm.removeFlags(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
                         Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                         Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                ).inv()
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+                )
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 (activity?.activity ?: context).startActivity(confirm)
                 // The user decides from here; nothing is left to wait for.
