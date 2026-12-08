@@ -82,6 +82,7 @@ supabase/
   test/                  # The SQL suite
 tool/
   test_sql.sh            # Runs the SQL suite on Postgres 17 in Docker
+  android_e2e.sh         # Updates the example on an emulator (CI runs it)
   capture_media_test.dart  # Renders the README frames (run by hand)
   build_media.py         # Turns those frames into the README GIFs and PNG
   banner.html            # The README banner and social preview
@@ -166,6 +167,13 @@ Every PR runs these, and a PR is merged only when they are green:
 | `sql` | `tool/test_sql.sh` on Postgres 17 |
 | `dependency review` | blocks a PR that brings in a dependency with a known vulnerability |
 
+A PR that touches `android/`, `lib/src/supabase_app_distribution.dart` or
+`example/` also runs `e2e (API 34, update)` and `e2e (API 30, confirmation)`
+(`.github/workflows/android-e2e.yaml`, also weekly): on an emulator, build 1
+of the example updates itself to build 2 served by a fake Storage. On API 34
+the update must be silent and post the "tap to open" notification; on API 30
+the system's confirmation must open.
+
 Actions in `.github/workflows/` are pinned to a full commit SHA with the version
 as a trailing comment (`uses: owner/action@<sha> # vX.Y.Z`); Dependabot keeps
 both up to date. A tag can be moved to point at other code; a SHA cannot.
@@ -197,6 +205,23 @@ both up to date. A tag can be moved to point at other code; a SHA cannot.
    package that already exists. That publish, and the pub.dev and GitHub
    settings automated publishing needs, are listed in
    [#1](https://github.com/Franklyn-R-Silva/supabase_app_distribution/issues/1).
+
+### Releases that change the Kotlin code
+
+The emulator job covers stock Android only. Before tagging a release that
+changes `android/`, update from the previous release to the new one by hand on
+real devices:
+
+- [ ] Android 8
+- [ ] Android 10
+- [ ] Android 13
+- [ ] Android 14 or newer
+- [ ] One vendor build, such as MIUI or HyperOS
+
+On each: with "Install unknown apps" allowed (silent on Android 12+, the
+system's confirmation below), the update installs, the "tap to open"
+notification appears (Android 13+: with notifications allowed), and tapping it
+opens the new version.
 
 ### Dependency updates
 

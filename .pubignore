@@ -44,6 +44,7 @@ screenshots/*
 # Example: keep only the source (lib/, pubspec, README); drop generated
 # platform runners.
 example/.metadata
+example/integration_test/
 example/android/
 example/ios/
 example/linux/

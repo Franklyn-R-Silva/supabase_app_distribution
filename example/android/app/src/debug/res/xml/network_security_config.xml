@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: the emulator test (tool/android_e2e.sh) serves the
+     update over plain HTTP from the host, which the emulator reaches at
+     10.0.2.2. Every other host keeps the default, HTTPS only. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>
