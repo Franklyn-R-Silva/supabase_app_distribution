@@ -14,6 +14,7 @@
 - `install()` says when Android's developer verification blocked a silent update (Android 16 QPR2+, apps that target API 37+), still as `UpdateFailure.installFailed`; after a confirmation the app is not told (#73).
 - Docs: "Developer verification" in docs/publishing.md: when it applies, registering the app with its signing key, the free limited distribution account, and the `adb` and advanced-flow fallbacks (#73).
 - `install()` abandons the sessions of earlier tries before creating its own: a confirmation left unanswered or an app killed mid-copy no longer leaves a full copy of the APK in the device's storage, which could make the next try fail with `INSUFFICIENT_STORAGE`. Their late `ABORTED` status no longer cancels the reopening of the app after the current update (#81).
+- Publishing and `init` refuse to run while `.env` holds `SUPABASE_PUBLISHER_PASSWORD` or `SUPABASE_SERVICE_ROLE_KEY`, even on a commented line, and `pubspec.yaml` lists `.env` as a Flutter asset (by name, by `path:` or through the app's root folder), since every APK would carry the key to anyone who downloads it; a dry run, `link` and `prune` warn instead. The publisher also warns when `SUPABASE_URL` is plain `http` to a host other than this machine (#77).
 
 ## 0.1.0
 

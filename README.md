@@ -91,8 +91,10 @@ SUPABASE_PUBLISHER_PASSWORD=...
 
 Keep `.env` out of git. Environment variables win over the file, so CI can
 pass them without one. If the app bundles `.env` as an asset (as
-`flutter_dotenv` does), do not put the password there: it would ship inside
-the APK. Pass it as an environment variable instead.
+`flutter_dotenv` does), keep the password and the secret key out of it: they
+would ship inside the public APK. Pass them as environment variables instead;
+publishing and `init` refuse to run while `.env` holds either and
+`pubspec.yaml` lists it under `flutter: assets:`.
 
 `SUPABASE_ANON_KEY` takes the project's publishable key (`sb_publishable_...`,
 under Project Settings > API Keys); the legacy `anon` key still works where

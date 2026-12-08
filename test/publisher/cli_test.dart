@@ -745,6 +745,93 @@ supabase_app_distribution:
     expect(builds, isEmpty);
   });
 
+  group('.env as a Flutter asset', () {
+    void dotEnv(String text) =>
+        File('${app.path}/.env').writeAsStringSync(text);
+    void assets(String entries) =>
+        pubspec('name: shop\nversion: 1.0.0+3\nflutter:\n  assets:\n$entries');
+
+    test('refuses to publish the password or secret key in it', () async {
+      dotEnv('SUPABASE_PUBLISHER_PASSWORD=pw\n');
+      for (final entries in [
+        '    - .env\n',
+        '    - path: .env\n      flavors: [production]\n',
+        '    - ./\n',
+      ]) {
+        assets(entries);
+        err.clear();
+        expect(await run(['--notes', 'x']), 1, reason: entries);
+        expect(
+          err.toString(),
+          contains(
+            '.env holds SUPABASE_PUBLISHER_PASSWORD, and pubspec.yaml lists '
+            '.env under `flutter: assets:`',
+          ),
+        );
+      }
+      // Commented out, the line still ships inside the APK.
+      dotEnv('  # SUPABASE_SERVICE_ROLE_KEY=service-key\n');
+      err.clear();
+      expect(await run(['--notes', 'x']), 1);
+      expect(
+        err.toString(),
+        contains('error: .env holds SUPABASE_SERVICE_ROLE_KEY'),
+      );
+      expect(builds, isEmpty);
+      expect(fake.log, isEmpty);
+
+      // A dry run uploads nothing: it goes on, with a warning.
+      err.clear();
+      expect(await run(['--dry-run', '--notes', 'x']), 0, reason: '$err');
+      expect(
+        err.toString(),
+        contains('warning: .env holds SUPABASE_SERVICE_ROLE_KEY'),
+      );
+    });
+
+    test('publishes when .env is not an asset, or holds no password or '
+        'secret key', () async {
+      dotEnv('SUPABASE_PUBLISHER_PASSWORD=pw\n');
+      assets('    - assets/\n    - .env.example\n');
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+
+      dotEnv('SUPABASE_ANON_KEY=anon\nSUPABASE_PUBLISHER_PASSWORD=\n');
+      assets('    - .env\n');
+      expect(await run(['--notes', 'y']), 0, reason: '$err');
+      expect(builds, hasLength(2));
+      expect(err.toString(), isNot(contains('.env holds')));
+    });
+  });
+
+  test(
+    'warns when SUPABASE_URL is http to another host than this one',
+    () async {
+      pubspec();
+      // No credentials: it stops right after the URL, before any request.
+      Future<int> publishTo(String url) =>
+          run(['--notes', 'x'], env: {'SUPABASE_URL': url});
+
+      expect(await publishTo('http://db.example.com'), 1);
+      expect(
+        err.toString(),
+        contains('warning: SUPABASE_URL is http, not https'),
+      );
+
+      for (final url in [
+        'http://localhost:54321',
+        'http://127.0.0.1:54321',
+        'http://127.0.0.2:54321',
+        'http://[::1]:54321',
+        'http://[0:0:0:0:0:0:0:1]:54321',
+      ]) {
+        err.clear();
+        expect(await publishTo(url), 1);
+        expect(err.toString(), isNot(contains('warning')), reason: url);
+        expect(err.toString(), contains('No credentials'), reason: url);
+      }
+    },
+  );
+
   group('prune', () {
     const base = 'downloads_app/$folder';
 
@@ -936,6 +1023,37 @@ supabase_app_distribution:
         ['$folder/1.0.0/10/app-release.apk', '$folder/1.0.0/10/release.json'],
       ]);
     });
+
+    test(
+      'runs, with a warning, while a bundled .env holds the password',
+      () async {
+        pubspec(
+          'name: shop\nversion: 1.0.0+3\nflutter:\n  assets:\n    - .env\n',
+        );
+        File(
+          '${app.path}/.env',
+        ).writeAsStringSync('SUPABASE_PUBLISHER_PASSWORD=pw\n');
+        for (var b = 1; b <= 3; b++) {
+          addBuild('1.0.0', b);
+        }
+        publish(
+          const ReleaseManifest(
+            semver: '1.0.0',
+            build: 3,
+            url: 'u',
+            sha256: 's',
+          ),
+        );
+        expect(await run(['prune', '--keep', '2', '--yes']), 0, reason: '$err');
+        expect(fake.deletes, [
+          ['$folder/1.0.0/1/app-release.apk', '$folder/1.0.0/1/release.json'],
+        ]);
+        expect(
+          err.toString(),
+          contains('warning: .env holds SUPABASE_PUBLISHER_PASSWORD'),
+        );
+      },
+    );
 
     test('also keeps the build folders of the per-ABI APKs', () async {
       pubspec();
@@ -1141,6 +1259,22 @@ supabase_app_distribution:
       expect(File(now.last.path).readAsStringSync(), "select 'other';\n");
       expect(out.toString(), contains('differs (another bucket'));
     });
+
+    test(
+      'refuses the secret key in .env when .env is a Flutter asset',
+      () async {
+        pubspec('name: shop\nflutter:\n  assets:\n    - .env\n');
+        File(
+          '${app.path}/.env',
+        ).writeAsStringSync('SUPABASE_SERVICE_ROLE_KEY=service-key\n');
+        expect(await init([]), 1);
+        expect(
+          err.toString(),
+          contains('.env holds SUPABASE_SERVICE_ROLE_KEY'),
+        );
+        expect(Directory('${app.path}/supabase').existsSync(), isFalse);
+      },
+    );
 
     test('fails clearly when the package has no SQL', () async {
       pubspec();
