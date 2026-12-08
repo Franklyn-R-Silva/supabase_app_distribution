@@ -8,6 +8,7 @@
   <a href="https://pub.dev/packages/supabase_app_distribution/score"><img src="https://img.shields.io/pub/likes/supabase_app_distribution" alt="likes"></a>
   <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-%3E%3D3.44.0-blue" alt="Flutter SDK"></a>
   <a href="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml"><img src="https://github.com/Franklyn-R-Silva/supabase_app_distribution/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/Franklyn-R-Silva/supabase_app_distribution"><img src="https://api.scorecard.dev/projects/github.com/Franklyn-R-Silva/supabase_app_distribution/badge" alt="OpenSSF Scorecard"></a>
   <a href="https://www.bestpractices.dev/projects/17700"><img src="https://www.bestpractices.dev/projects/17700/badge" alt="OpenSSF Best Practices"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
 </p>
