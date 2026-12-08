@@ -100,10 +100,21 @@ class Storage {
   /// The text of a public object, or `null` when it does not exist.
   ///
   /// Reads through the same public URL the app polls, without credentials:
-  /// what is checked here is exactly what the devices see.
-  Future<String?> readPublic(String path) =>
+  /// what is checked here is exactly what the devices see. With [signedIn],
+  /// through the authenticated endpoint instead: what the bucket holds now,
+  /// not a copy the CDN may serve for up to 60 s after it changed.
+  Future<String?> readPublic(String path, {bool signedIn = false}) =>
       _net('reading $path', retry: true, () async {
-        final response = await _open('GET', Uri.parse(publicUrl(path)), {
+        // shortcut: the CDN may cache this endpoint per token too, which a
+        // fresh login never hits but the secret key could; read the object's
+        // eTag from the listing if that ever shows up.
+        final uri = Uri.parse(
+          signedIn
+              ? '$url/storage/v1/object/authenticated/$bucket/$path'
+              : publicUrl(path),
+        );
+        final response = await _open('GET', uri, {
+          if (signedIn) ..._auth,
           // Objects are cached for 60 s: a proxy could answer with the
           // previous publish otherwise.
           'cache-control': 'no-cache',
@@ -122,42 +133,54 @@ class Storage {
         }
         if (_status(response.statusCode, body) == 404) return null;
         throw PublishException(
-          'Could not read ${publicUrl(path)} (HTTP ${response.statusCode}).\n'
-          '${cut(body)}',
+          'Could not read $uri (HTTP ${response.statusCode}).\n${cut(body)}',
         );
       });
 
-  /// Uploads the APK [file] to [path], overwriting it.
+  /// Uploads the APK [file] to [path], failing if it exists.
   ///
   /// Above one chunk it goes through TUS, as dragging a file into Studio does:
   /// a single large POST is refused with 413 by nginx or the storage API.
   Future<void> uploadApk(String path, File file) async {
     final size = file.lengthSync();
     if (size > tusChunkSize) return _uploadResumable(path, file, size);
-    await _upload(path, file.openRead(), size, _apkType);
+    await _upload(path, file.openRead(), size, _apkType, overwrite: false);
     out.writeln('  uploaded $path');
   }
 
-  /// Uploads [text] to [path], overwriting it.
-  Future<void> uploadText(String path, String text, String contentType) {
+  /// Uploads [text] to [path], failing if it exists unless [overwrite].
+  Future<void> uploadText(
+    String path,
+    String text,
+    String contentType, {
+    bool overwrite = false,
+  }) {
     final bytes = utf8.encode(text);
-    return _upload(path, Stream.value(bytes), bytes.length, contentType);
+    return _upload(
+      path,
+      Stream.value(bytes),
+      bytes.length,
+      contentType,
+      overwrite: overwrite,
+    );
   }
 
   Future<void> _upload(
     String path,
     Stream<List<int>> body,
     int size,
-    String contentType,
-  ) => _net('uploading $path', () async {
+    String contentType, {
+    required bool overwrite,
+  }) => _net('uploading $path', () async {
     final response = await _open(
       'POST',
       Uri.parse('$url/storage/v1/object/$bucket/$path'),
       {
         ..._auth,
         'content-type': contentType,
-        // Without upsert, publishing the same version again is a 409.
-        'x-upsert': 'true',
+        // Without it an existing file is a 409: two publishes of one build
+        // cannot replace each other's files.
+        if (overwrite) 'x-upsert': 'true',
         // Short, because republishing during tests is routine: with the
         // default hour the CDN would serve the old file for the rest of it.
         'cache-control': 'max-age=60',
@@ -190,7 +213,6 @@ class Storage {
             'contentType ${b64(_apkType)}',
             'cacheControl ${b64('60')}',
           ].join(','),
-          'x-upsert': 'true',
         });
         final createdBody = await _read(created);
         if (created.statusCode != 201) {
@@ -479,6 +501,13 @@ String explainHttpError(int status, String body, int size, String bucket) {
       'HTTP $status: bucket `$bucket` not found in this project.\n'
           'Create it with `dart run supabase_app_distribution init`.\n'
           '${cut(body)}',
+    // Only latest.json is uploaded with upsert, and the build number is above
+    // every build folder listed: a build's file that exists is a race.
+    409 =>
+      'HTTP 409: the file already exists, and a published build is never '
+          'overwritten.\nAnother publish of the same build is running. Run '
+          'again once it ends: the build\nnumber then goes above it. In CI, a '
+          '`concurrency:` group runs one publish at a time.\n${cut(body)}',
     _ => 'HTTP $status from Storage.\n${cut(body)}',
   };
 }

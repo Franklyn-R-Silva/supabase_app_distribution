@@ -25,6 +25,10 @@ class FakeSupabase {
 
   /// When set, every delete answers 200 with this body and deletes nothing.
   String? deleteReply;
+
+  /// What the public URL serves instead of the object, by key: a CDN that
+  /// has not caught up yet.
+  final stale = <String, List<int>>{};
   bool publisher = true;
   final _uploads =
       <({String key, String type, int length, BytesBuilder data})>[];
@@ -70,6 +74,9 @@ class FakeSupabase {
     const object = '/storage/v1/object/';
     const tus = '/storage/v1/upload/resumable';
     const notFound = '{"statusCode":"404","error":"not_found"}';
+    const duplicate =
+        '{"statusCode":"409","error":"Duplicate",'
+        '"message":"The resource already exists"}';
     switch (r.method) {
       case 'POST' when path == '/auth/v1/token':
         final login = jsonDecode(utf8.decode(body)) as Map<String, Object?>;
@@ -79,7 +86,8 @@ class FakeSupabase {
       case 'POST' when path == '/rest/v1/rpc/app_distribution_is_publisher':
         return reply(200, '$publisher');
       case 'GET' when path.startsWith(public):
-        final data = objects[path.substring(public.length)];
+        final key = path.substring(public.length);
+        final data = stale[key] ?? objects[key];
         if (data == null) return reply(400, notFound);
         if (r.headers.value('range') == 'bytes=0-0') {
           res
@@ -90,6 +98,11 @@ class FakeSupabase {
         }
         res.add(data);
         return res.close();
+      case 'GET' when path.startsWith('${object}authenticated/') && authorized:
+        final data = objects[path.substring('${object}authenticated/'.length)];
+        return data == null
+            ? reply(400, notFound)
+            : reply(200, utf8.decode(data));
       // Before the upload case, whose prefix it shares.
       case 'POST' when path.startsWith('${object}list/') && authorized:
         final query = jsonDecode(utf8.decode(body)) as Map<String, Object?>;
@@ -138,6 +151,10 @@ class FakeSupabase {
         );
       case 'POST' when path.startsWith(object) && authorized:
         final key = path.substring(object.length);
+        // As the hosted API answered before it moved to a real 409.
+        if (objects.containsKey(key) && r.headers.value('x-upsert') != 'true') {
+          return reply(400, duplicate);
+        }
         objects[key] = body;
         contentTypes[key] = r.headers.value('content-type')!;
         return reply(200, '{"Key":"$key"}');
@@ -148,8 +165,12 @@ class FakeSupabase {
               base64.decode(pair.split(' ').last),
             ),
         };
+        final key = '${meta['bucketName']}/${meta['objectName']}';
+        if (objects.containsKey(key) && r.headers.value('x-upsert') != 'true') {
+          return reply(409, 'The resource already exists');
+        }
         _uploads.add((
-          key: '${meta['bucketName']}/${meta['objectName']}',
+          key: key,
           type: meta['contentType']!,
           length: int.parse(r.headers.value('upload-length')!),
           data: BytesBuilder(),
@@ -237,6 +258,8 @@ void main() {
     List<String> abis = const [],
     Map<String, int> versionCodes = const {},
     Map<String, String> certs = const {},
+    // Another publish uploading while this one builds.
+    void Function()? duringBuild,
   }) => Publisher(
     root: app.path,
     environment:
@@ -251,6 +274,7 @@ void main() {
     err: err,
     runCommand: (commandLine) async {
       builds.add(commandLine);
+      duringBuild?.call();
       final paths = abis.isEmpty ? [apkPath] : abis.map(abiApk);
       for (final (i, path) in paths.indexed) {
         File('${app.path}/$path')
@@ -302,7 +326,7 @@ void main() {
       '$base/latest.json': 'application/json',
     });
     final uploads = fake.log.where(
-      (l) => l.startsWith('POST /storage/v1/object/'),
+      (l) => l.startsWith('POST /storage/v1/object/$base/'),
     );
     expect(uploads, [
       'POST /storage/v1/object/$base/1.0.0/3/app-release.apk',
@@ -354,12 +378,17 @@ supabase_app_distribution:
         sha256: latest.sha256,
         sizeBytes: latest.sizeBytes,
       ), latest.apks['arm64-v8a']);
-      expect(fake.log.where((l) => l.startsWith('POST /storage/v1/object/')), [
-        for (final abi in abis)
-          'POST /storage/v1/object/$base/app-$abi-release.apk',
-        'POST /storage/v1/object/$base/release.json',
-        'POST /storage/v1/object/downloads_app/$folder/latest.json',
-      ]);
+      expect(
+        fake.log.where(
+          (l) => l.startsWith('POST /storage/v1/object/downloads_app/'),
+        ),
+        [
+          for (final abi in abis)
+            'POST /storage/v1/object/$base/app-$abi-release.apk',
+          'POST /storage/v1/object/$base/release.json',
+          'POST /storage/v1/object/downloads_app/$folder/latest.json',
+        ],
+      );
     },
   );
 
@@ -557,6 +586,58 @@ supabase_app_distribution:
       fake.manifest('downloads_app/$folder/latest.json').url,
       endsWith('/downloads_app/$folder/1.4.0/13/app-release.apk'),
     );
+  });
+
+  test('the build goes above every build folder: after a rollback, and '
+      'without latest.json', () async {
+    const base = 'downloads_app/$folder';
+    for (final b in [12, 13]) {
+      fake.objects['$base/1.4.0/$b/app-release.apk'] = [1];
+    }
+    // 13 was bad, and latest.json was pointed back at 12.
+    publish(
+      const ReleaseManifest(semver: '1.4.0', build: 12, url: 'u', sha256: 's'),
+    );
+    pubspec('name: shop\nversion: 1.4.0+13\n');
+    expect(await run(['--dry-run', '--notes', 'x']), 0, reason: '$err');
+    expect(out.toString(), contains('version to 1.4.0+14'));
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    expect(fake.manifest('$base/latest.json').build, 14);
+    expect(fake.objects['$base/1.4.0/13/app-release.apk'], [1]);
+
+    fake.objects.remove('$base/latest.json');
+    pubspec('name: shop\nversion: 1.4.0+3\n');
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    expect(fake.manifest('$base/latest.json').build, 15);
+  });
+
+  test('an APK or release.json that already exists stops the publish before '
+      'latest.json', () async {
+    const base = 'downloads_app/$folder';
+    publish(
+      const ReleaseManifest(semver: '1.0.0', build: 2, url: 'u', sha256: 's'),
+    );
+    final latest = fake.objects['$base/latest.json'];
+    for (final (file, bytes) in [
+      ('app-release.apk', 1000),
+      ('app-release.apk', tusChunkSize + 1000),
+      ('release.json', 1000),
+    ]) {
+      pubspec();
+      fake.objects.removeWhere((key, _) => key.startsWith('$base/1.0.0/3/'));
+      expect(
+        await run(
+          ['--notes', 'x'],
+          apkBytes: bytes,
+          duringBuild: () => fake.objects['$base/1.0.0/3/$file'] = [1],
+        ),
+        1,
+      );
+      expect(err.toString(), contains('HTTP 409: the file already exists'));
+      expect(fake.objects['$base/1.0.0/3/$file'], [1]);
+      expect(fake.objects['$base/latest.json'], latest);
+    }
+    expect(fake.log.where((l) => l.startsWith('PATCH')), isEmpty);
   });
 
   test('refuses an APK whose versionCode is not the build published', () async {
@@ -804,6 +885,34 @@ supabase_app_distribution:
       expect(await run(['prune', '--keep', '2', '--yes']), 1);
       expect(err.toString(), contains('not a valid manifest'));
       expect(fake.deletes, isEmpty);
+    });
+
+    test('reads latest.json from the bucket, not a stale CDN copy', () async {
+      pubspec();
+      for (var b = 11; b <= 13; b++) {
+        addBuild('1.0.0', b);
+      }
+      // Rolled back to 11 a moment ago; the CDN still serves 13.
+      publish(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 11,
+          url: 'u',
+          sha256: 's',
+        ),
+      );
+      fake.stale['$base/latest.json'] = utf8.encode(
+        const ReleaseManifest(
+          semver: '1.0.0',
+          build: 13,
+          url: 'u',
+          sha256: 's',
+        ).encode(),
+      );
+      expect(await run(['prune', '--keep', '1', '--yes']), 0, reason: '$err');
+      expect(fake.deletes, [
+        ['$folder/1.0.0/12/app-release.apk', '$folder/1.0.0/12/release.json'],
+      ]);
     });
 
     test('also keeps the build folder the url of latest.json names', () async {
