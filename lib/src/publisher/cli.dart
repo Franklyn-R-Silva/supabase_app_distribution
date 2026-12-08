@@ -266,16 +266,33 @@ class Publisher {
 
     final storage = Storage(url, app.bucket, out);
     try {
-      final published = await _published(storage, folder);
+      var published = await _published(storage, folder);
       final semver = local.semver;
       if (auth != null) await _signIn(storage, auth, app.settings);
 
       // Every build folder counts, not only the one latest.json names: after
       // a rollback, a deleted latest.json or a publish that stopped after
       // uploading, a higher one holds files devices may have installed.
-      final newest = auth == null
-          ? null
-          : (await _builds(storage, folder)).firstOrNull;
+      final builds = auth == null ? null : await _builds(storage, folder);
+      final newest = builds?.firstOrNull;
+      // latest.json deleted: the newest release.json still has the signing
+      // pin and the forced update, which must not be dropped.
+      for (final b in [if (published == null) ...?builds]) {
+        final path = '$folder/${b.path}/release.json';
+        // None in a publish that stopped before writing it.
+        final text = await storage.readPublic(path, signedIn: true);
+        if (text == null) continue;
+        try {
+          published = ReleaseManifest.decode(text);
+        } on FormatException catch (e) {
+          throw PublishException(
+            '$path is not a valid manifest (${e.message}). Fix or delete it '
+            'in Supabase Studio, and run again.',
+          );
+        }
+        out.writeln('Going by $path, the newest release.json.');
+        break;
+      }
       final floor = newest != null && newest.build > (published?.build ?? 0)
           ? (build: newest.build, version: newest.path.replaceFirst('/', '+'))
           : (build: published?.build, version: published?.version);
@@ -504,6 +521,22 @@ class Publisher {
         json,
         'application/json',
       );
+      // Another publish under another semver can take the same build number
+      // without a 409, or a higher one while this one ran: moving the pointer
+      // then would tie it or send it back.
+      final ours = '$semver/$buildNumber';
+      final builtSince = await _builds(storage, folder);
+      final rival = builtSince
+          .where((b) => b.path != ours && b.build >= buildNumber)
+          .firstOrNull;
+      if (rival != null) {
+        throw PublishException(
+          'Another publish uploaded ${rival.path} while this one ran, so '
+          'latest.json was NOT moved to\n$ours. Publish one at a time (in CI, '
+          'a `concurrency:` group). To ship this code anyway,\nrun again '
+          'without --no-build or --apk: the build number then goes above it.',
+        );
+      }
       // The pointer goes LAST: it is what sends the whole fleet after a file.
       await storage.uploadText(
         StorageLayout.latest(folder),
@@ -614,6 +647,16 @@ class Publisher {
   ) async {
     if (auth == AuthMode.serviceRole) {
       storage.useServiceRole(settings['SUPABASE_SERVICE_ROLE_KEY']!);
+      // A publishable key here passes the gateway, and RLS then hides the
+      // bucket: the listing answers [] and only the upload, after the build,
+      // fails. A missing bucket already failed reading latest.json.
+      if (await storage.bucketIsPublic() == null) {
+        throw PublishException(
+          'SUPABASE_SERVICE_ROLE_KEY cannot see bucket "${storage.bucket}": '
+          'it does not exist, or the key is\nthe publishable/anon key, not '
+          'the secret key (sb_secret_…).',
+        );
+      }
       return;
     }
     final email = settings['SUPABASE_PUBLISHER_EMAIL']!;

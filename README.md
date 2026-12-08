@@ -114,10 +114,9 @@ dart run supabase_app_distribution
 It reads `version:` from `pubspec.yaml` and raises the build number when it
 is not above the published one. Then it runs `flutter build apk --release`,
 checks that the APK's versionCode is that build number, refuses an APK
-signed with another key than the published one, and uploads
-the APK, its `release.json` and, last, the `latest.json` the apps read.
-Finally it checks that the public URL serves the APK. Commit the
-`pubspec.yaml` change.
+signed with another key than the published one, uploads the APK and checks
+that its public URL serves it, then uploads its `release.json` and, last, the
+`latest.json` the apps read. Commit the `pubspec.yaml` change.
 
 The release notes come from `--notes "..."` or from the version's section of
 `CHANGELOG.md`; without either, the publish stops. The semver is yours to
