@@ -336,6 +336,7 @@ class _UpdateGateState extends State<UpdateGate> {
     final release = _release;
     // A banner hidden with "Not now" stays tappable while it animates away.
     if (release == null ||
+        _inProgress ||
         !mounted ||
         (!_required && _dismissedBuild == release.build)) {
       return;
