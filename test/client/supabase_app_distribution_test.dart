@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -121,10 +122,15 @@ void main() {
     test('deletes leftover downloads once up to date', () async {
       final apk = File('${cache.path}/supabase_app_distribution.apk')
         ..writeAsBytesSync(_apkBytes);
-      final part = File('${apk.path}.part')..writeAsBytesSync([1, 2]);
+      File('${apk.path}.part').writeAsBytesSync([1, 2]); // 0.1.0's name
+      File('${apk.path}.${'a' * 64}.part').writeAsBytesSync([1, 2]);
+      File('${apk.path}.lock').createSync();
+      File('${cache.path}/other.txt').createSync();
       await check(() => http.Response(_release(build: 7).encode(), 200));
-      expect(apk.existsSync(), isFalse);
-      expect(part.existsSync(), isFalse);
+      expect(
+        cache.listSync().map((f) => f.uri.pathSegments.last),
+        unorderedEquals(['supabase_app_distribution.json', 'other.txt']),
+      );
     });
 
     test('is null while nothing is published (Storage answers 400)', () async {
@@ -288,6 +294,144 @@ void main() {
         download(_release(), () => http.Response('', 503)),
         fails(UpdateFailure.network),
       );
+    });
+
+    test('refuses a SHA-256 that is not a digest', () async {
+      await expectLater(
+        download(_release(sha: '../x'), () => throw StateError('requested')),
+        fails(UpdateFailure.invalidManifest),
+      );
+    });
+
+    group('resuming', () {
+      File part([ReleaseManifest? release]) => File(
+        '${cache.path}/supabase_app_distribution.apk.'
+        '${(release ?? _release()).sha256}.part',
+      );
+
+      // Serves the APK in 100-byte chunks and honours Range. [cut] drops the
+      // connection after that byte; [ignoreRange] answers 200 anyway.
+      MockClient server(
+        List<String?> ranges, {
+        int? cut,
+        bool ignoreRange = false,
+      }) => MockClient.streaming((request, _) async {
+        final range = request.headers['range'];
+        ranges.add(range);
+        final from = range == null || ignoreRange
+            ? 0
+            : int.parse(range.substring(6, range.length - 1));
+        if (from >= _apkBytes.length) {
+          return http.StreamedResponse(const Stream.empty(), 416);
+        }
+        final end = cut ?? _apkBytes.length;
+        Stream<List<int>> body() async* {
+          for (var i = from; i < end; i += 100) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+            yield _apkBytes.sublist(i, min(i + 100, end));
+          }
+          if (cut != null) throw http.ClientException('Connection lost');
+        }
+
+        return http.StreamedResponse(
+          body(),
+          from > 0 ? 206 : 200,
+          contentLength: _apkBytes.length - from,
+        );
+      });
+
+      Future<File> fetch(
+        List<String?> ranges, {
+        int? cut,
+        bool ignoreRange = false,
+        List<int>? progress,
+      }) => http.runWithClient(
+        () => SupabaseAppDistribution(supabase).download(
+          _release(),
+          onProgress: (received, total) =>
+              progress?.add(received * 100 ~/ total),
+        ),
+        () => server(ranges, cut: cut, ignoreRange: ignoreRange),
+      );
+
+      List<String> files() =>
+          cache.listSync().map((f) => f.uri.pathSegments.last).toList();
+
+      test('continues an interrupted download where it stopped', () async {
+        final ranges = <String?>[];
+        await expectLater(
+          fetch(ranges, cut: 600),
+          fails(UpdateFailure.network),
+        );
+        expect(part().lengthSync(), 600);
+
+        final progress = <int>[];
+        final apk = await fetch(ranges, progress: progress);
+        expect(ranges, [null, 'bytes=600-']);
+        expect(apk.readAsBytesSync(), _apkBytes);
+        expect(progress, [70, 80, 90, 100]);
+        expect(files(), ['supabase_app_distribution.apk']);
+      });
+
+      test('starts over when the server ignores the Range (200)', () async {
+        part().writeAsBytesSync(_apkBytes.sublist(0, 600));
+        final ranges = <String?>[];
+        final apk = await fetch(ranges, ignoreRange: true);
+        expect(ranges, ['bytes=600-']);
+        expect(apk.readAsBytesSync(), _apkBytes);
+      });
+
+      test('keeps a complete part on 416, deletes a wrong one', () async {
+        final ranges = <String?>[];
+        part().writeAsBytesSync(_apkBytes);
+        expect((await fetch(ranges)).readAsBytesSync(), _apkBytes);
+        expect(ranges, ['bytes=1000-']);
+
+        File('${cache.path}/supabase_app_distribution.apk').deleteSync();
+        part().writeAsBytesSync(_apkBytes.reversed.toList());
+        await expectLater(fetch(ranges), fails(UpdateFailure.corrupted));
+        expect(files(), isEmpty);
+      });
+
+      test('never continues another release, nor a part too long', () async {
+        part(_release(sha: 'a' * 64)).writeAsBytesSync(_apkBytes);
+        File(
+          '${cache.path}/supabase_app_distribution.apk.part',
+        ).writeAsBytesSync(_apkBytes); // 0.1.0's name
+        part().writeAsBytesSync([..._apkBytes, 0]);
+        final ranges = <String?>[];
+        final apk = await fetch(ranges);
+        expect(ranges, [null]);
+        expect(apk.readAsBytesSync(), _apkBytes);
+        expect(files(), ['supabase_app_distribution.apk']);
+      });
+
+      test('two calls at the same time share one download', () async {
+        final ranges = <String?>[];
+        final apks = await http.runWithClient(
+          () => Future.wait([
+            SupabaseAppDistribution(supabase).download(_release()),
+            SupabaseAppDistribution(supabase).download(_release()),
+          ]),
+          () => server(ranges),
+        );
+        expect(ranges, [null]);
+        for (final apk in apks) {
+          expect(apk.readAsBytesSync(), _apkBytes);
+        }
+        expect(files(), ['supabase_app_distribution.apk']);
+      });
+
+      test('takes over the lock of a download that was killed', () async {
+        File('${cache.path}/supabase_app_distribution.apk.lock')
+          ..createSync()
+          ..setLastModifiedSync(
+            DateTime.now().subtract(const Duration(minutes: 10)),
+          );
+        final apk = await fetch([]);
+        expect(apk.readAsBytesSync(), _apkBytes);
+        expect(files(), ['supabase_app_distribution.apk']);
+      });
     });
   });
 

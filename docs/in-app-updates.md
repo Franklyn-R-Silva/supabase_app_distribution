@@ -234,7 +234,11 @@ if (release != null) {
 
 `download` streams to the app's private cache, rejects a file whose size or
 SHA-256 differs from the manifest, and reuses an intact APK already
-downloaded.
+downloaded. A download cut short is kept and resumes where it stopped on the
+next try (with an HTTP `Range` request; a server that ignores it sends the
+whole file again). Two calls at the same time, such as the UI and a
+background isolate, don't collide: the second one waits for the first, then
+returns the same APK.
 
 `install` may never return: a silent update ends the process. Otherwise it
 returns as soon as Android shows its confirmation. What happens after that

@@ -129,7 +129,9 @@ class SupabaseAppDistribution {
     // short, are dead weight.
     final apk = _apk(info);
     await _quietly(apk.delete);
-    await _quietly(File('${apk.path}.part').delete);
+    await _quietly(
+      () => _leftovers(apk).asyncMap((file) => file.delete()).drain<void>(),
+    );
     return null;
   }
 
@@ -208,48 +210,132 @@ class SupabaseAppDistribution {
   ///
   /// [onProgress] gets the bytes received and the total (`0` when unknown).
   /// An APK already downloaded and intact is returned without downloading
-  /// it again. Do not call it twice at the same time.
+  /// it again, and a download cut short resumes where it stopped when the
+  /// server honours HTTP `Range` requests.
+  ///
+  /// Safe to call twice at the same time, for example from the UI and a
+  /// background isolate: the second call waits for the first one to end,
+  /// then returns its APK (or downloads it, when the first one failed).
   ///
   /// Throws [UpdateException].
   Future<File> download(
     ReleaseManifest release, {
     void Function(int received, int total)? onProgress,
   }) async {
+    // It names the part file, so it has to be a plain digest.
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(release.sha256)) {
+      throw UpdateException(
+        UpdateFailure.invalidManifest,
+        'Version ${release.semver} has no valid SHA-256 to check it with.',
+      );
+    }
     final apk = _apk(await _info);
+    final lock = File('${apk.path}.lock');
+    await _lock(apk, lock);
+    try {
+      return await _download(apk, release, onProgress);
+    } finally {
+      await _quietly(lock.delete);
+    }
+  }
+
+  // A download killed before its `finally` leaves the lock behind: stale once
+  // no download file changed for longer than a live one stays quiet (the
+  // request and every chunk get [_timeout]).
+  static const _staleAfter = Duration(minutes: 3);
+
+  static Future<void> _lock(File apk, File lock) async {
+    while (true) {
+      try {
+        await lock.create(exclusive: true);
+        return;
+      } on PathExistsException {
+        if (await _stale(apk)) {
+          await _quietly(lock.delete);
+        } else {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+        }
+      }
+    }
+  }
+
+  static Future<bool> _stale(File apk) async {
+    final now = DateTime.now();
+    try {
+      await for (final file in _leftovers(apk)) {
+        if (now.difference(await file.lastModified()) < _staleAfter) {
+          return false;
+        }
+      }
+      return true;
+    } on FileSystemException {
+      return false; // A file went away: the download is still moving.
+    }
+  }
+
+  // The lock and the parts a download leaves next to the APK.
+  static Stream<File> _leftovers(File apk) => apk.parent
+      .list()
+      .where((file) => file.path.startsWith('${apk.path}.'))
+      .map((file) => File(file.path));
+
+  Future<File> _download(
+    File apk,
+    ReleaseManifest release,
+    void Function(int received, int total)? onProgress,
+  ) async {
     if (await _matches(apk, release)) return apk;
 
-    final part = File('${apk.path}.part');
+    // Named after the release, so the part of another one is never continued.
+    final part = File('${apk.path}.${release.sha256}.part');
+    await for (final file in _leftovers(apk)) {
+      if (file.path.endsWith('.part') && file.path != part.path) {
+        await _quietly(file.delete);
+      }
+    }
+    var received = await part.exists() ? await part.length() : 0;
+    // Longer than the APK: not a piece of it, so it starts over.
+    if (release.sizeBytes > 0 && received > release.sizeBytes) received = 0;
+
     final client = http.Client();
     try {
-      final response = await client
-          .send(http.Request('GET', Uri.parse(release.url)))
-          .timeout(_timeout);
+      final request = http.Request('GET', Uri.parse(release.url));
+      if (received > 0) request.headers['Range'] = 'bytes=$received-';
+      final response = await client.send(request).timeout(_timeout);
       final status = response.statusCode;
-      if (status >= 400 && status < 500) {
-        throw UpdateException(
-          UpdateFailure.apkUnavailable,
-          'Version ${release.semver} was announced, but the server does not '
-          'have its file (HTTP $status). Trying again will not help; it has '
-          'to be published again.',
-        );
-      }
-      if (status != 200) {
-        throw UpdateException(
-          UpdateFailure.network,
-          'The download failed (HTTP $status). Try again later.',
-        );
-      }
-      final total = response.contentLength ?? release.sizeBytes;
-      var received = 0;
-      final sink = part.openWrite();
-      try {
-        await for (final chunk in response.stream.timeout(_timeout)) {
-          sink.add(chunk);
-          received += chunk.length;
-          onProgress?.call(received, total);
+      // 416: the part already holds the whole file, or garbage; the check
+      // below tells which.
+      if (status != 416 || received == 0) {
+        if (status >= 400 && status < 500) {
+          throw UpdateException(
+            UpdateFailure.apkUnavailable,
+            'Version ${release.semver} was announced, but the server does not '
+            'have its file (HTTP $status). Trying again will not help; it has '
+            'to be published again.',
+          );
         }
-      } finally {
-        await sink.close();
+        if (status != 200 && status != 206) {
+          throw UpdateException(
+            UpdateFailure.network,
+            'The download failed (HTTP $status). Try again later.',
+          );
+        }
+        // 200: the server ignored the Range, so the part starts over.
+        if (status == 200) received = 0;
+        final total =
+            received + (response.contentLength ?? release.sizeBytes - received);
+        final sink = part.openWrite(
+          mode: received > 0 ? FileMode.append : FileMode.write,
+        );
+        try {
+          await for (final chunk in response.stream.timeout(_timeout)) {
+            sink.add(chunk);
+            received += chunk.length;
+            onProgress?.call(received, total);
+          }
+        } finally {
+          await sink.close();
+        }
       }
     } on UpdateException {
       rethrow;
