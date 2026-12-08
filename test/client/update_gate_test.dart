@@ -9,42 +9,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 
-class _FakeDistribution implements SupabaseAppDistribution {
-  _FakeDistribution(this.release);
-
-  final ReleaseManifest? release;
-  Completer<File> downloading = Completer();
-  void Function(int received, int total)? onProgress;
-  bool downloaded = false;
-  int installs = 0;
-
-  @override
-  Future<ReleaseManifest?> checkForUpdate() async => release;
-
-  @override
-  Future<int> installedBuild() async => 7;
-
-  @override
-  Future<bool> isDownloaded(ReleaseManifest release) async => downloaded;
-
-  @override
-  Future<File> download(
-    ReleaseManifest release, {
-    void Function(int received, int total)? onProgress,
-  }) {
-    this.onProgress = onProgress;
-    return downloading.future;
-  }
-
-  @override
-  Future<void> install(File apk) async => installs++;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
+import 'fake_distribution.dart';
 
 // Like a fake written before isDownloaded(): noSuchMethod throws at once.
-class _NoIsDownloaded extends _FakeDistribution {
+class _NoIsDownloaded extends FakeDistribution {
   _NoIsDownloaded(super.release);
 
   @override
@@ -55,19 +23,9 @@ class _NoIsDownloaded extends _FakeDistribution {
       );
 }
 
-ReleaseManifest _release({int? minSupportedBuild}) => ReleaseManifest(
-  semver: '1.1.0',
-  build: 8,
-  url: 'https://cdn.example.com/app.apk',
-  sha256: 'abc',
-  sizeBytes: 43 * 1024 * 1024,
-  notes: '- Faster sync',
-  minSupportedBuild: minSupportedBuild,
-);
-
 Future<void> _pump(
   WidgetTester tester,
-  _FakeDistribution fake, {
+  FakeDistribution fake, {
   UpdateTexts texts = const UpdateTexts(),
 }) async {
   await tester.pumpWidget(
@@ -82,7 +40,7 @@ Future<void> _pump(
 
 void main() {
   testWidgets('shows nothing when up to date', (tester) async {
-    await _pump(tester, _FakeDistribution(null));
+    await _pump(tester, FakeDistribution(null));
     expect(find.text('app'), findsOneWidget);
     expect(find.byType(FilledButton), findsNothing);
   });
@@ -90,7 +48,7 @@ void main() {
   testWidgets('an optional update is a banner the user can dismiss', (
     tester,
   ) async {
-    await _pump(tester, _FakeDistribution(_release()));
+    await _pump(tester, FakeDistribution(fakeRelease()));
     expect(find.text('app'), findsOneWidget);
     expect(find.text('Version 1.1.0 is available (43.0 MB)'), findsOneWidget);
     expect(find.text('- Faster sync'), findsOneWidget);
@@ -102,7 +60,7 @@ void main() {
   });
 
   testWidgets('downloads with progress, then installs', (tester) async {
-    final fake = _FakeDistribution(_release());
+    final fake = FakeDistribution(fakeRelease());
     await _pump(tester, fake);
 
     await tester.tap(find.text('Update'));
@@ -123,11 +81,53 @@ void main() {
     await tester.pump();
     expect(fake.installs, 1);
     // Back from the system confirmation: the button is offered again.
+    fake.installing.complete();
+    await tester.pump();
     expect(find.text('Update'), findsOneWidget);
   });
 
+  testWidgets('Update tapped during a check updates once the check ends', (
+    tester,
+  ) async {
+    final fake = FakeDistribution(fakeRelease());
+    await _pump(tester, fake);
+    // Back from a cancelled installer: a check starts and takes its time.
+    fake.checking = Completer();
+    await backToForeground(tester);
+    expect(fake.checks, 2);
+
+    // Twice, impatient: still one update.
+    await tester.tap(find.text('Update'));
+    await tester.tap(find.text('Update'));
+    await tester.pump();
+    expect(fake.downloads, isEmpty);
+
+    // The check found a newer build: that one downloads.
+    fake.checking!.complete(fakeRelease(build: 9));
+    await tester.pump();
+    expect(fake.downloads, [9]);
+    expect(find.text('Downloading the update…'), findsOneWidget);
+  });
+
+  testWidgets('checks on return from the background, not on a focus change', (
+    tester,
+  ) async {
+    final fake = FakeDistribution(null);
+    await _pump(tester, fake);
+    expect(fake.checks, 1);
+
+    // The notification shade or a system dialog: inactive, then resumed.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(fake.checks, 1);
+
+    await backToForeground(tester);
+    expect(fake.checks, 2);
+  });
+
   testWidgets('an update already downloaded installs at once', (tester) async {
-    final fake = _FakeDistribution(_release())..downloaded = true;
+    final fake = FakeDistribution(fakeRelease())..downloaded = true;
     await _pump(tester, fake);
     expect(find.text('Version 1.1.0 is ready to install'), findsOneWidget);
 
@@ -154,7 +154,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           builder: (context, child) => UpdateGate(
-            distribution: _FakeDistribution(_release())..downloaded = true,
+            distribution: FakeDistribution(fakeRelease())..downloaded = true,
             theme: UpdateGateTheme(layout: layout),
             child: child!,
           ),
@@ -173,7 +173,7 @@ void main() {
 
     await _pump(
       tester,
-      _FakeDistribution(_release(minSupportedBuild: 8))..downloaded = true,
+      FakeDistribution(fakeRelease(minSupportedBuild: 8))..downloaded = true,
     );
     expect(find.text('Update required'), findsOneWidget);
     expect(find.text('Install'), findsOneWidget);
@@ -183,18 +183,18 @@ void main() {
   testWidgets('a fake without isDownloaded still shows the update', (
     tester,
   ) async {
-    await _pump(tester, _NoIsDownloaded(_release()));
+    await _pump(tester, _NoIsDownloaded(fakeRelease()));
     expect(find.text('Version 1.1.0 is available (43.0 MB)'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
-    await _pump(tester, _NoIsDownloaded(_release(minSupportedBuild: 8)));
+    await _pump(tester, _NoIsDownloaded(fakeRelease(minSupportedBuild: 8)));
     expect(find.text('Update required'), findsOneWidget);
   });
 
   testWidgets('a failure explains itself and offers to try again', (
     tester,
   ) async {
-    final fake = _FakeDistribution(_release());
+    final fake = FakeDistribution(fakeRelease());
     await _pump(tester, fake);
     await tester.tap(find.text('Update'));
     await tester.pump();
@@ -210,7 +210,7 @@ void main() {
   testWidgets('a required update blocks the app and cannot be dismissed', (
     tester,
   ) async {
-    await _pump(tester, _FakeDistribution(_release(minSupportedBuild: 8)));
+    await _pump(tester, FakeDistribution(fakeRelease(minSupportedBuild: 8)));
     expect(find.text('app'), findsNothing);
     expect(find.text('Update required'), findsOneWidget);
     expect(
@@ -231,7 +231,7 @@ void main() {
   testWidgets('texts can be replaced', (tester) async {
     await _pump(
       tester,
-      _FakeDistribution(_release()),
+      FakeDistribution(fakeRelease()),
       texts: UpdateTexts(
         available: (r) => 'New: ${r.semver}',
         update: 'Install',
@@ -250,10 +250,10 @@ void main() {
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearAllTestValues);
 
-    await _pump(tester, _FakeDistribution(_release()));
+    await _pump(tester, FakeDistribution(fakeRelease()));
     expect(find.text('Update'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
-    await _pump(tester, _FakeDistribution(_release(minSupportedBuild: 8)));
+    await _pump(tester, FakeDistribution(fakeRelease(minSupportedBuild: 8)));
     expect(find.text('Update required'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

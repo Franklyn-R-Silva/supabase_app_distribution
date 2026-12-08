@@ -247,7 +247,8 @@ final class UpdateState {
 
   /// Downloads and installs the release, or tries again after a failure.
   ///
-  /// Does nothing while downloading or installing.
+  /// Does nothing while downloading or installing. During a check it waits
+  /// for the check, then updates to the release it found, if any.
   final VoidCallback update;
 
   /// Hides the banner until a newer build or the next start; `null` for a
@@ -272,16 +273,17 @@ class _UpdateGateState extends State<UpdateGate> {
   // The reopen prompt waits for the first check: a required update comes first.
   bool _checked = false;
 
-  // Checking, downloading or installing. Start-up and the first resume arrive
-  // almost together, and two runs would download the APK twice.
-  bool _busy = false;
+  // The check running, if any: a second one joins it, and Update waits for it.
+  Future<void>? _checking;
 
   @override
   void initState() {
     super.initState();
-    // On resume rather than on a timer: people reopen apps all day long, and
-    // a timer would keep fetching the same file while the app sits open.
-    _lifecycle = AppLifecycleListener(onResume: _check);
+    // On return from the background rather than on a timer: people reopen
+    // apps all day long, and a timer would keep fetching the same file while
+    // the app sits open. onShow, not onResume: a resume also follows the
+    // notification shade or a system dialog, which never hide the app.
+    _lifecycle = AppLifecycleListener(onShow: _check);
     _check();
   }
 
@@ -291,9 +293,12 @@ class _UpdateGateState extends State<UpdateGate> {
     super.dispose();
   }
 
-  Future<void> _check() async {
-    if (_busy) return;
-    _busy = true;
+  Future<void> _check() =>
+      _checking ??= _run().whenComplete(() => _checking = null);
+
+  Future<void> _run() async {
+    // Its result would reset the step of the update under way.
+    if (_inProgress) return;
     try {
       final d = widget.distribution;
       final release = await d.checkForUpdate();
@@ -320,21 +325,22 @@ class _UpdateGateState extends State<UpdateGate> {
       // tries again.
       debugPrint('supabase_app_distribution: update check failed: $e');
     } finally {
-      _busy = false;
       if (mounted && !_checked) setState(() => _checked = true);
     }
   }
 
   Future<void> _update() async {
+    // A tap during a check (say, back from a cancelled installer) waits for
+    // it, then updates to what it found. Without one it starts at once.
+    if (_checking != null) await _checking;
     final release = _release;
     // A banner hidden with "Not now" stays tappable while it animates away.
     if (release == null ||
-        _busy ||
+        _inProgress ||
         !mounted ||
         (!_required && _dismissedBuild == release.build)) {
       return;
     }
-    _busy = true;
     setState(() {
       // download() then only verifies the APK it already has.
       _step = _downloaded ? UpdateStep.installing : UpdateStep.downloading;
@@ -355,8 +361,6 @@ class _UpdateGateState extends State<UpdateGate> {
           _error = e;
         });
       }
-    } finally {
-      _busy = false;
     }
   }
 
