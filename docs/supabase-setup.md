@@ -13,7 +13,9 @@ It sets up:
 - the table `app_distribution_publishers`: the user accounts that may
   publish. Apps can neither read nor change it;
 - policies on `storage.objects` that let those users, and only them, list,
-  upload, overwrite and delete objects in that bucket.
+  upload and delete objects in that bucket, and overwrite `latest.json`, even
+  where another policy of yours would let others write there. A published
+  APK or `release.json` is never overwritten, not even by a publisher.
 
 ## Run the SQL
 
@@ -27,7 +29,13 @@ locally).
 run it. Or save it as a migration with `supabase migration new
 app_distribution` and paste it into the new file. Take the file from the
 release you installed: in the link above, replace `main` with its tag, such
-as `v0.1.0`.
+as `v0.1.0`. With `psql`, pass `--single-transaction` (`-1`): the file drops
+and recreates its policies, and in one transaction there is no moment without
+them.
+
+**After upgrading the package,** run `dart run supabase_app_distribution init`
+again and apply the new migration it writes: an applied migration never runs
+again. By hand, run the new file again.
 
 Check it worked:
 
@@ -52,8 +60,8 @@ overwrite, every app in it: add only people you trust with all of them.
 
 Running the SQL again with a new name moves the policies to the new bucket,
 for every app in the project. The old bucket is left as it was, readable by
-URL and writable by no one but `service_role`, so an app still publishing to
-it gets a permission error.
+URL and writable by no one but `service_role`, unless a broader policy of
+yours allows it, so an app still publishing to it gets a permission error.
 
 ## Add a publisher
 
@@ -96,13 +104,38 @@ select u.email, p.created_at
 ## Other policies on storage.objects
 
 Policies add up: a broader policy on `storage.objects` that you already have,
-such as "any signed-in user may upload", also lets other users write to this
-bucket. List them with:
+such as "anyone may upload", would also let others write to this bucket. So
+the SQL adds restrictive policies: in this bucket, no one but a publisher can
+upload, overwrite or delete, whether signed in (anonymous sign-ins included)
+or with the anon key, whatever the other policies allow. Other buckets are
+left alone.
+
+Reads are not restricted. Listing and downloading through the API, rather
+than by public URL, follow your policies, so a broad read policy still lets
+others list this bucket. They could download its files by URL anyway. List
+your policies with:
 
 ```sql
 select policyname, cmd, roles, qual, with_check
   from pg_policies where schemaname = 'storage' and tablename = 'objects';
 ```
+
+## The Security Advisor warning
+
+The Security Advisor flags `app_distribution_is_publisher` (lint 0029, a
+`SECURITY DEFINER` function signed-in users can call). This is expected:
+leave it. The function takes no argument and only tells the caller whether
+they are a publisher. Do not follow the advisor's suggestions:
+
+- Revoking `EXECUTE` from `authenticated`: the policies call the function on
+  every Storage request of a signed-in user, in every bucket, so all of them
+  would fail with "permission denied for function", and so would the
+  publisher's own check.
+- Moving it to another schema: the publisher calls it through the API, and
+  would then stop with "SQL setup is not applied".
+- Switching it to `SECURITY INVOKER`: it would need `authenticated` to read
+  the publishers table, which the advisor flags in turn (lint 0027, when
+  `pg_graphql` is on), and revoking that breaks Storage the same way.
 
 ## File size
 
