@@ -91,8 +91,15 @@ adb shell am start -n "$app/.MainActivity"
 if [[ $expect == update ]]; then
   wait_for 300 build_is_2 || fail "versionCode did not become 2: build 2 was not installed."
   echo "Build 2 is installed."
+  # Without "Display over other apps" Android 10+ blocks the reopen: what
+  # keeps the reopen leg's check honest, right after the update and once the
+  # receiver has tried.
+  if app_on_top; then fail "The app is on top right after its update, with no reopen allowed."; fi
   wait_for 60 notice_posted || fail "The \"tap to open\" notification was not posted."
   echo "The \"tap to open\" notification is posted."
+  sleep 5
+  if app_on_top; then fail "The app opened again without \"Display over other apps\"."; fi
+  echo "The app stayed closed, as Android 10+ requires."
 elif [[ $expect == reopen ]]; then
   wait_for 300 build_is_2 || fail "versionCode did not become 2: build 2 was not installed."
   echo "Build 2 is installed."
