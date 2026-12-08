@@ -249,12 +249,14 @@ supabase_app_distribution:
   build_command: make apk
   apk_path: out/app.apk
   split_per_abi: true
+  private_channels: false
 '''),
         {
           'bucket': 'releases',
           'build_command': 'make apk',
           'apk_path': 'out/app.apk',
           'split_per_abi': 'true',
+          'private_channels': 'false',
         },
       );
       expect(
@@ -282,12 +284,13 @@ supabase_app_distribution:
         () => readPubspecOptions('supabase_app_distribution: [a]\n'),
         throwsA(isA<PublishException>()),
       );
-      expect(
-        () => readPubspecOptions(
-          'supabase_app_distribution:\n  split_per_abi: "yes"\n',
-        ),
-        throwsA(isA<PublishException>()),
-      );
+      for (final key in ['split_per_abi', 'private_channels']) {
+        expect(
+          () =>
+              readPubspecOptions('supabase_app_distribution:\n  $key: "yes"\n'),
+          throwsA(isA<PublishException>()),
+        );
+      }
     });
   });
 
@@ -296,6 +299,14 @@ supabase_app_distribution:
     final renamed = sqlForBucket(sql, 'releases', 'downloads_app');
     expect(renamed, contains("'releases'::text"));
     expect(renamed, isNot(contains('downloads_app')));
+    // Derived from the public one, so renaming that one renames both.
+    expect(
+      File('supabase/app_distribution_private_channels.sql').readAsStringSync(),
+      allOf(
+        isNot(contains('downloads_app')),
+        contains("public.app_distribution_bucket() || '_private'"),
+      ),
+    );
   });
 
   test('sqlForBucket replaces the bucket literal', () {

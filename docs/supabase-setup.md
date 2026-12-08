@@ -176,6 +176,55 @@ JSON (`application/json`), the two kinds of file the publisher writes. An
 existing bucket of the same name keeps the limits it has; the SQL only makes
 it public.
 
+## Private channels
+
+A [channel](publishing.md#channels) in the public bucket only hides a release
+from the apps that do not follow it. A private channel lets only its testers
+download it at all. Testers are user accounts of the project, like
+publishers, and a separate list: a tester can download, never publish.
+
+`dart run supabase_app_distribution init --private-channels` appends
+[`supabase/app_distribution_private_channels.sql`](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/supabase/app_distribution_private_channels.sql)
+to the migration; by hand, run it after `app_distribution.sql`, whose
+functions it uses. Then set `private_channels: true` under
+`supabase_app_distribution:` in the app's `pubspec.yaml`: `--channel` then
+publishes to the private bucket. It sets up:
+
+- the private bucket `<bucket>_private` (`downloads_app_private` by default,
+  named by `app_distribution_private_bucket()`), with a folder per channel:
+  `<channel>/<folder>/latest.json` and
+  `<channel>/<folder>/<semver>/<build>/app-release.apk`;
+- the table `app_distribution_testers (user_id, channel)`. Each signed-in
+  user reads only their own rows, so the app can ask which channels its user
+  tests. Only `service_role` and the SQL editor change it;
+- policies on `storage.objects`: in that bucket, a signed-in user reads the
+  objects under the channels they test, publishers list, upload and delete
+  and overwrite only `latest.json`, and the anon key gets nothing. They are
+  restrictive too, so a broader policy of yours, even "signed-in users read
+  everything", does not open it.
+
+Add a tester:
+
+```sql
+insert into public.app_distribution_testers (user_id, channel)
+select id, 'beta' from auth.users where email = lower('tester@example.com');
+```
+
+A tester of `beta` tests `beta` in every app of the bucket. Remove one by
+deleting their row; deleting the user removes their rows. It takes effect on
+the next request: the app's next check cannot read the channel and falls back
+to production. Android keeps a build already installed, as it refuses a lower
+one, until production passes it.
+
+The app reads the channel's `latest.json` with the user's session, and
+downloads the APK through a URL that Storage signs for that user after
+checking the same policies, valid for 60 seconds: long enough to start the
+download, too short to pass around.
+
+The Security Advisor may list `app_distribution_testers` as readable by
+signed-in users (lint 0027, when `pg_graphql` is on). This is expected: each
+user reads only their own rows.
+
 ## Why not the service_role key
 
 The publisher could upload with the `service_role` key and skip all of this,

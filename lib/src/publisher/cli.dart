@@ -27,6 +27,7 @@ const _flags = {
   '--yes',
   '--split-per-abi',
   '--no-notify',
+  '--private-channels',
   '--help',
 };
 const _options = {
@@ -42,7 +43,7 @@ const _options = {
 
 // What each command takes besides --help and --bucket.
 const _commands = {
-  'init': <String>{},
+  'init': {'--private-channels'},
   'link': <String>{},
   'prune': {'--dry-run', '--yes', '--keep'},
   // `rollout 50` is read as --rollout 50.
@@ -58,7 +59,10 @@ Builds, versions and publishes the Android release APK to Supabase Storage.
 
 Usage, from the root of the Flutter app:
   dart run supabase_app_distribution [options]   build and publish
-  dart run supabase_app_distribution init        set up the bucket and the SQL
+  dart run supabase_app_distribution init [--private-channels]
+                                                 set up the bucket and the SQL
+                                                 (and the private bucket and
+                                                 testers of private channels)
   dart run supabase_app_distribution prune --keep <n> [--dry-run] [--yes]
                                                  delete all but the newest n
                                                  builds and the one latest.json
@@ -95,7 +99,9 @@ Options:
                            latest.json stays.
   --channel <name>         Publish to a release channel, such as beta: moves
                            channels/<name>/latest.json, which only apps set to
-                           that channel read; latest.json stays.
+                           that channel read; latest.json stays. With
+                           private_channels, <name>/<folder>/latest.json in
+                           the private bucket, for its testers only.
   --bucket <name>          Storage bucket (default: downloads_app).
   --allow-new-signing-key  Publish an APK signed with another key: every
                            installed app has to be reinstalled by hand.
@@ -124,6 +130,7 @@ Optional, in pubspec.yaml:
     apk_path: build/app/outputs/flutter-apk/app-release.apk
     prune_keep: 5               # prune after every publish (default: off)
     split_per_abi: true         # as --split-per-abi
+    private_channels: true      # --channel publishes to the private bucket
 
 Docs: https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md
 ''';
@@ -271,7 +278,7 @@ class Publisher {
     }
     try {
       if (parsed.command == 'init') {
-        await _init(parsed.options);
+        await _init(parsed.flags, parsed.options);
       } else if (parsed.command == 'prune') {
         await _pruneCommand(parsed.flags, parsed.options);
       } else if (parsed.command == 'link') {
@@ -330,14 +337,23 @@ class Publisher {
     }
     final channel = options['--channel'];
     if (channel != null) _checkChannel(channel);
+    final privateChannels = app.config['private_channels'] == 'true';
+    // A private channel's APK and pointer go to the private bucket, under
+    // the channel's folder.
+    final private = channel != null && privateChannels;
+    final base = private
+        ? StorageLayout.privateFolder(folder, channel)
+        : folder;
     // Where this publish sends devices: everyone, a staged rollout, or the
     // testers of a channel.
-    final pointer = channel != null
+    final pointer = private
+        ? StorageLayout.latest(base)
+        : channel != null
         ? StorageLayout.channel(folder, channel)
         : rollout == null
         ? StorageLayout.latest(folder)
         : StorageLayout.candidate(folder);
-    final pointerName = pointer.substring(folder.length + 1);
+    final pointerName = pointer.substring(base.length + 1);
     final pruneKeep = _positiveInt(app.config['prune_keep'], 'prune_keep');
     if (pruneKeep == 1) {
       throw const PublishException(
@@ -348,15 +364,35 @@ class Publisher {
     }
 
     final storage = Storage(url, app.bucket, out);
+    // With private channels, also read for their build numbers.
+    final privateStorage = privateChannels
+        ? Storage(url, StorageLayout.privateBucket(app.bucket), out)
+        : null;
+    final target = private ? privateStorage! : storage;
+    String link(String object) =>
+        private ? target.authenticatedUrl(object) : target.publicUrl(object);
     try {
       if (auth != null) await _signIn(storage, auth, app.settings);
+      privateStorage?.useCredentialsOf(storage);
       var published = await _published(storage, folder, signedIn: auth != null);
       final semver = local.semver;
 
       // Every build folder counts, not only the one latest.json names: after
       // a rollback, a deleted latest.json or a publish that stopped after
-      // uploading, a higher one holds files devices may have installed.
-      final builds = auth == null ? null : await _builds(storage, folder);
+      // uploading, a higher one holds files devices may have installed. So
+      // do every private channel's: all channels share one sequence.
+      final builds = auth == null
+          ? null
+          : ([
+              ...await _builds(storage, folder),
+              if (privateStorage != null)
+                for (final c in await privateStorage.list(''))
+                  if (c.size == null)
+                    ...await _builds(
+                      privateStorage,
+                      StorageLayout.privateFolder(folder, c.name),
+                    ),
+            ]..sort((a, b) => b.build.compareTo(a.build)));
       final newest = builds?.firstOrNull;
       // latest.json deleted: the newest release.json still has the signing
       // pin and the forced update, which must not be dropped.
@@ -385,7 +421,7 @@ class Publisher {
       // adds production's.
       final previous = auth == null || channel == null
           ? null
-          : await _manifest(storage, pointer);
+          : await _manifest(target, pointer);
       if (candidate != null) {
         out.writeln(
           'This publish ${rollout == null ? 'ends' : 'replaces'} the staged '
@@ -495,6 +531,7 @@ class Publisher {
           }
           // Again after the build: a long build can outlive the token.
           if (auth != null) await _signIn(storage, auth, app.settings);
+          privateStorage?.useCredentialsOf(storage);
         }
       }
       String? package;
@@ -570,7 +607,7 @@ class Publisher {
           abi: abi,
           path: apkPath,
           file: apk,
-          object: StorageLayout.apk(folder, semver, buildNumber, abi: abi),
+          object: StorageLayout.apk(base, semver, buildNumber, abi: abi),
           // Before any upload: an APK signed with the wrong key has no remote
           // fix.
           cert: await _checkSigning(
@@ -608,7 +645,7 @@ class Publisher {
       final manifest = ReleaseManifest(
         semver: semver,
         build: buildNumber,
-        url: storage.publicUrl(top.object),
+        url: link(top.object),
         sha256: top.sha256,
         sizeBytes: top.size,
         publishedAt: DateTime.now(),
@@ -618,11 +655,7 @@ class Publisher {
         packageName: package,
         apks: {
           for (final a in apks)
-            ?a.abi: (
-              url: storage.publicUrl(a.object),
-              sha256: a.sha256,
-              sizeBytes: a.size,
-            ),
+            ?a.abi: (url: link(a.object), sha256: a.sha256, sizeBytes: a.size),
         },
         minSdk: top.minSdk,
       );
@@ -642,11 +675,11 @@ class Publisher {
         out
           ..writeln('apk      ${a.path} (${_mb(a.size)} MB)')
           ..writeln('sha256   ${a.sha256}')
-          ..writeln('target   ${app.bucket}/${a.object}');
+          ..writeln('target   ${target.bucket}/${a.object}');
       }
       out
         ..writeln(
-          '${StorageLayout.release(folder, semver, buildNumber)} and '
+          '${StorageLayout.release(base, semver, buildNumber)} and '
           '$pointer${rollout == null ? '' : ' (plus "rolloutPercent": $rollout)'}'
           '${channel == null ? '' : " (release.json with production's "
                     'minSupportedBuild, ${published?.minSupportedBuild})'}:',
@@ -673,14 +706,14 @@ class Publisher {
       }
 
       for (final a in apks) {
-        await storage.uploadApk(a.object, a.file);
+        await target.uploadApk(a.object, a.file);
         // Before both manifests: release.json without its APK is junk, and
         // latest.json without it sends every device to a missing file.
-        await storage.verifyApk(a.object, a.size);
-        out.writeln('APK confirmed at its public URL.');
+        await target.verifyApk(a.object, a.size, signedIn: private);
+        out.writeln('APK confirmed at its ${private ? '' : 'public '}URL.');
       }
-      await storage.uploadText(
-        StorageLayout.release(folder, semver, buildNumber),
+      await target.uploadText(
+        StorageLayout.release(base, semver, buildNumber),
         json,
         'application/json',
       );
@@ -688,7 +721,9 @@ class Publisher {
       // without a 409, or a higher one while this one ran: moving the pointer
       // then would tie it or send it back.
       final ours = '$semver/$buildNumber';
-      final builtSince = await _builds(storage, folder);
+      // shortcut: only where this build goes, so a publish to another bucket
+      // at the same moment is not caught; a CI concurrency group prevents it.
+      final builtSince = await _builds(target, base);
       final rival = builtSince
           .where((b) => b.path != ours && b.build >= buildNumber)
           .firstOrNull;
@@ -701,7 +736,7 @@ class Publisher {
         );
       }
       // The pointer goes LAST: it is what sends the whole fleet after a file.
-      await storage.uploadText(
+      await target.uploadText(
         pointer,
         pointerJson,
         'application/json',
@@ -714,7 +749,7 @@ class Publisher {
           '${channel == null ? '' : ' to channel $channel'}.',
         )
         ..writeln('  ${manifest.url}')
-        ..writeln('  ${storage.publicUrl(pointer)}   <- what the app polls');
+        ..writeln('  ${link(pointer)}   <- what the app polls');
       if (rollout != null) {
         out.writeln(
           'Raise it with `dart run supabase_app_distribution rollout <percent>`'
@@ -759,6 +794,7 @@ class Publisher {
       }
     } finally {
       storage.close();
+      privateStorage?.close();
     }
   }
 
@@ -1415,7 +1451,8 @@ class Publisher {
 
   /// `promote --from <channel>`: points latest.json at the channel's
   /// release, so every device gets the APK its testers ran, with the same
-  /// SHA-256. Builds and uploads no APK.
+  /// SHA-256. Builds and uploads no APK: a private channel's are copied to
+  /// the public bucket by Storage itself.
   Future<void> _promoteFrom(
     Set<String> flags,
     Map<String, String> options,
@@ -1429,14 +1466,21 @@ class Publisher {
     // A dry run too, as for rollout: the pointers are read past the CDN.
     final auth = chooseAuth(app.settings, app.dotEnvKeys);
     final storage = Storage(url, app.bucket, out);
+    final private = app.config['private_channels'] == 'true';
+    final source = private
+        ? Storage(url, StorageLayout.privateBucket(app.bucket), out)
+        : storage;
     try {
       await _signIn(storage, auth, app.settings);
-      final path = StorageLayout.channel(folder, channel);
+      source.useCredentialsOf(storage);
+      final path = private
+          ? StorageLayout.latest(StorageLayout.privateFolder(folder, channel))
+          : StorageLayout.channel(folder, channel);
       final latestPath = StorageLayout.latest(folder);
-      final release = await _manifest(storage, path);
+      final release = await _manifest(source, path);
       if (release == null) {
         throw PublishException(
-          'Nothing to promote: ${storage.publicUrl(path)} does not exist.\n'
+          'Nothing to promote: ${source.bucket}/$path does not exist.\n'
           'Publish to the channel first with `dart run '
           'supabase_app_distribution --channel $channel`.',
         );
@@ -1474,22 +1518,65 @@ class Publisher {
         storage,
         StorageLayout.candidate(folder),
       );
+      // A private channel's APKs, by URL, and where a publish to production
+      // would put them; only into the release's own build folder.
+      final from = source.authenticatedUrl('$channel/');
+      final copies = <String, int>{
+        if (private)
+          for (final (url, size) in [
+            (release.url, release.sizeBytes),
+            for (final a in release.apks.values) (a.url, a.sizeBytes),
+          ])
+            url: size,
+      };
+      final dir = '$from$folder/${release.semver}/${release.build}/';
+      for (final url in copies.keys) {
+        if (!url.startsWith(dir)) {
+          throw PublishException(
+            '$url is not in the build folder of ${release.version} in '
+            '${source.bucket}/$channel/, so it is not copied.',
+          );
+        }
+      }
       // Production keeps its own forced update: --mandatory on the channel
       // was for its testers.
       final promoted = ReleaseManifest.fromJson({
-        ...release.toJson(),
+        ...ReleaseManifest.decode(
+          release.encode().replaceAll(from, storage.publicUrl('')),
+        ).toJson(),
         'minSupportedBuild': latest?.minSupportedBuild,
       });
       if (flags.contains('--dry-run')) {
         out.writeln(
-          '--dry-run: would point latest.json at ${release.version} '
-          '(sha256 ${release.sha256}).',
+          '--dry-run: would ${private ? 'copy ${copies.length} APK(s) to '
+                    '${storage.bucket} and ' : ''}point latest.json at '
+          '${release.version} (sha256 ${release.sha256}).',
         );
         await _notify(storage, folder, flags);
         return;
       }
+      for (final MapEntry(key: url, value: size) in copies.entries) {
+        final object = url.substring(from.length);
+        await source.copy('$channel/$object', storage.bucket, object);
+        await storage.verifyApk(object, size);
+        out.writeln('Copied $object to ${storage.bucket}.');
+      }
+      final releasePath = StorageLayout.release(
+        folder,
+        release.semver,
+        release.build,
+      );
+      // Unless an earlier promote that stopped wrote it.
+      if (private &&
+          await storage.readPublic(releasePath, signedIn: true) == null) {
+        await storage.uploadText(
+          releasePath,
+          promoted.encode(),
+          'application/json',
+        );
+      }
       // Read again right before writing, as rollout does.
-      if ((await _manifest(storage, path))?.encode() != release.encode() ||
+      if ((await _manifest(source, path))?.encode() != release.encode() ||
           (await _manifest(storage, latestPath))?.encode() !=
               latest?.encode()) {
         throw const PublishException(
@@ -1521,6 +1608,7 @@ class Publisher {
       await _notify(storage, folder, flags);
     } finally {
       storage.close();
+      source.close();
     }
   }
 
@@ -1637,7 +1725,7 @@ class Publisher {
     }
   }
 
-  Future<void> _init(Map<String, String> options) async {
+  Future<void> _init(Set<String> flags, Map<String, String> options) async {
     final app = _loadApp(options, refuseBundledSecrets: true);
     final packageRoot = _packageRoot ?? await _resolvePackageRoot();
     final source = File('$packageRoot/supabase/app_distribution.sql');
@@ -1647,11 +1735,25 @@ class Publisher {
         'does not ship its SQL setup. Upgrade the package.',
       );
     }
-    final sql = sqlForBucket(
-      source.readAsStringSync(),
-      app.bucket,
-      StorageLayout.defaultBucket,
+    final privateChannels = flags.contains('--private-channels');
+    final extra = File(
+      '$packageRoot/supabase/app_distribution_private_channels.sql',
     );
+    if (privateChannels && !extra.existsSync()) {
+      throw PublishException(
+        '${extra.path} is missing: this copy of supabase_app_distribution '
+        'has no private channels. Upgrade the package.',
+      );
+    }
+    final sql = [
+      sqlForBucket(
+        source.readAsStringSync(),
+        app.bucket,
+        StorageLayout.defaultBucket,
+      ),
+      // It names no bucket: it derives the private one from the public one.
+      if (privateChannels) extra.readAsStringSync(),
+    ].join('\n');
     final migrations = Directory('$root/supabase/migrations');
     // The newest by name, which starts with its timestamp.
     final latest = migrations.existsSync()
@@ -1685,7 +1787,11 @@ class Publisher {
           '${latest.path} differs (another bucket or an older SQL setup).',
         );
       }
-      out.writeln('Wrote $migration (bucket ${app.bucket}).');
+      out.writeln(
+        'Wrote $migration (bucket ${app.bucket}'
+        '${privateChannels ? ', and ${StorageLayout.privateBucket(app.bucket)} '
+                  'for private channels' : ''}).',
+      );
     }
 
     final serviceRole = app.settings['SUPABASE_SERVICE_ROLE_KEY'] ?? '';
@@ -1729,6 +1835,15 @@ Next:
      SUPABASE_PUBLISHER_PASSWORD in .env (keep .env out of git and out of the
      app's assets).
   3. dart run supabase_app_distribution --dry-run''');
+    if (privateChannels) {
+      out.writeln(
+        '''
+  Private channels: set `private_channels: true` under
+  `supabase_app_distribution:` in pubspec.yaml, and add each tester:
+       insert into public.app_distribution_testers (user_id, channel)
+       select id, 'beta' from auth.users where email = lower('tester@example.com');''',
+      );
+    }
   }
 
   ({

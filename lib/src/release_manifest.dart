@@ -12,6 +12,9 @@ import 'package:crypto/crypto.dart' as crypto;
 ///                                                             (a channel's: with production's floor)
 /// downloads_app/<folder>/<semver>/<build>/app-release.apk
 /// downloads_app/<folder>/<semver>/<build>/app-<abi>-release.apk <- --split-per-abi
+///
+/// downloads_app_private/<name>/<folder>/...  <- a private channel, laid out
+///                                               as above, readable by its testers
 /// ```
 ///
 /// One folder per build, never overwritten: a new build of the same semver
@@ -40,6 +43,15 @@ abstract final class StorageLayout {
   /// same APK.
   static String channel(String folder, String name) =>
       '$folder/channels/$name/latest.json';
+
+  /// The private bucket next to [bucket], for private channels.
+  static String privateBucket(String bucket) => '${bucket}_private';
+
+  /// Where the private channel [name] keeps [folder]'s releases in
+  /// [privateBucket], laid out as in the public bucket (its [latest], its
+  /// builds). The channel comes first: that folder is what the Storage
+  /// policies let its testers read.
+  static String privateFolder(String folder, String name) => '$name/$folder';
 
   /// The manifest kept next to each build's APK.
   static String release(String folder, String semver, int build) =>

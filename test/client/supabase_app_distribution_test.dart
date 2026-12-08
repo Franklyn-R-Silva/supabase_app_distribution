@@ -694,6 +694,107 @@ void main() {
       });
     });
 
+    group('private channel', () {
+      const apk =
+          'https://abc.supabase.co/storage/v1/object/authenticated/'
+          'downloads_app_private/beta/com.example.app/1.1.0/9/app-release.apk';
+      final private = ReleaseManifest.fromJson({
+        ..._release(build: 9).toJson(),
+        'url': apk,
+      });
+      late List<String> api;
+      setUp(() => api = []);
+
+      // The user's client: Storage's API answers [answer].
+      SupabaseAppDistribution tester(http.Response answer) =>
+          SupabaseAppDistribution(
+            SupabaseClient(
+              'https://abc.supabase.co',
+              'key',
+              httpClient: MockClient((request) async {
+                api.add(
+                  '${request.method} ${request.url.path} ${request.body}',
+                );
+                return answer;
+              }),
+            ),
+            channel: 'beta',
+            privateChannels: true,
+          );
+
+      test("reads the channel from the private bucket with the user's "
+          'session; refused, production', () async {
+        Future<ReleaseManifest?> checkWith(http.Response answer) =>
+            http.runWithClient(
+              tester(answer).checkForUpdate,
+              () => MockClient(
+                (request) async =>
+                    request.url.path.endsWith('/com.example.app/latest.json')
+                    ? http.Response(_release().encode(), 200)
+                    : http.Response('{"error":"not_found"}', 400),
+              ),
+            );
+        final release = await checkWith(http.Response(private.encode(), 200));
+        expect(release?.build, 9);
+        expect(release?.url, apk);
+        expect(api, [
+          'GET /storage/v1/object/downloads_app_private/beta/com.example.app/'
+              'latest.json ',
+        ]);
+        // Not a tester, signed out, or nothing there: production.
+        for (final answer in [
+          http.Response('{"statusCode":"404","error":"not_found"}', 400),
+          http.Response('{"statusCode":"403","error":"Unauthorized"}', 400),
+          http.Response('', 500),
+        ]) {
+          expect((await checkWith(answer))?.build, 8, reason: answer.body);
+        }
+      });
+
+      test('downloads the APK through a signed URL valid for a minute, '
+          'checked as any other', () async {
+        const signed =
+            '/object/sign/downloads_app_private/beta/com.example.app/1.1.0/9/'
+            'app-release.apk?token=t';
+        final distribution = tester(
+          http.Response(jsonEncode({'signedURL': signed}), 200),
+        );
+        final file = await http.runWithClient(
+          () => distribution.download(private),
+          () => MockClient((request) async {
+            expect(
+              request.url.toString(),
+              'https://abc.supabase.co/storage/v1$signed',
+            );
+            return http.Response.bytes(_apkBytes, 200);
+          }),
+        );
+        expect(file.readAsBytesSync(), _apkBytes);
+        expect(api, [
+          'POST /storage/v1/object/sign/downloads_app_private/beta/'
+              'com.example.app/1.1.0/9/app-release.apk {"expiresIn":60}',
+        ]);
+
+        // A tester removed since: no link, no download.
+        File('${cache.path}/supabase_app_distribution.apk').deleteSync();
+        await expectLater(
+          http.runWithClient(
+            () => tester(
+              http.Response('{"statusCode":"404","error":"not_found"}', 400),
+            ).download(private),
+            () => MockClient((_) => throw StateError('downloaded')),
+          ),
+          throwsA(
+            isA<UpdateException>().having(
+              (e) => e.failure,
+              'failure',
+              UpdateFailure.network,
+            ),
+          ),
+        );
+      });
+    });
+
     test('is null outside Android, without touching the platform', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       final (release, url) = await check(() => http.Response('', 500));
