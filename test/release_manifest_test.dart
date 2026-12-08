@@ -6,7 +6,7 @@ void main() {
     semver: '1.4.0',
     build: 12,
     url:
-        'https://x.supabase.co/storage/v1/object/public/downloads_app/a/1.4.0/app-release.apk',
+        'https://x.supabase.co/storage/v1/object/public/downloads_app/a/1.4.0/12/app-release.apk',
     sha256: 'abc',
     sizeBytes: 42,
     publishedAt: DateTime(2026, 12, 7, 21),
@@ -78,7 +78,7 @@ void main() {
   test('StorageLayout paths', () {
     expect(StorageLayout.defaultBucket, 'downloads_app');
     expect(StorageLayout.latest('com.acme.app'), 'com.acme.app/latest.json');
-    expect(StorageLayout.release('a', '1.0.0'), 'a/1.0.0/release.json');
-    expect(StorageLayout.apk('a', '1.0.0'), 'a/1.0.0/app-release.apk');
+    expect(StorageLayout.release('a', '1.0.0', 7), 'a/1.0.0/7/release.json');
+    expect(StorageLayout.apk('a', '1.0.0', 7), 'a/1.0.0/7/app-release.apk');
   });
 }

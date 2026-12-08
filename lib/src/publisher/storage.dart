@@ -1,0 +1,432 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'project.dart';
+
+/// Chunk of the resumable upload. Supabase requires exactly 6 MB.
+const int tusChunkSize = 6 * 1024 * 1024;
+
+const _apkType = 'application/vnd.android.package-archive';
+
+/// The Supabase REST calls the publisher makes: Auth login, Storage uploads
+/// and public reads, and bucket setup.
+class Storage {
+  /// A client for the project at [url] (no trailing slash) and [bucket],
+  /// printing progress to [out].
+  Storage(this.url, this.bucket, this.out);
+
+  /// The project URL, such as `https://abc.supabase.co`.
+  final String url;
+
+  /// The Storage bucket.
+  final String bucket;
+
+  /// Where progress goes.
+  final StringSink out;
+
+  final _client = HttpClient()..connectionTimeout = const Duration(seconds: 30);
+
+  // `apikey` is what the gateway requires to let a request in; Authorization
+  // is who RLS sees. With the publisher login they differ.
+  var _auth = <String, String>{};
+
+  /// The public URL of an object of the bucket.
+  String publicUrl(String path) =>
+      '$url/storage/v1/object/public/$bucket/$path';
+
+  /// Closes the connections.
+  void close() => _client.close();
+
+  /// Sends the service role [key] from now on.
+  void useServiceRole(String key) =>
+      _auth = {'authorization': 'Bearer $key', 'apikey': key};
+
+  /// Trades the publisher's e-mail and password for an access token.
+  ///
+  /// The password is never echoed: only GoTrue's error body is shown, and it
+  /// does not contain it.
+  Future<void> login({
+    required String anonKey,
+    required String email,
+    required String password,
+  }) => _net('signing in', retry: true, () async {
+    final response = await _open(
+      'POST',
+      Uri.parse('$url/auth/v1/token?grant_type=password'),
+      {'apikey': anonKey, 'content-type': 'application/json'},
+      utf8.encode(jsonEncode({'email': email, 'password': password})),
+    );
+    final body = await _read(response);
+    if (response.statusCode != 200) {
+      throw PublishException(
+        'Login refused for $email (HTTP ${response.statusCode}).\n'
+        'Check SUPABASE_PUBLISHER_EMAIL and SUPABASE_PUBLISHER_PASSWORD.\n'
+        '${cut(body)}',
+      );
+    }
+    final token = (jsonDecode(body) as Map<String, Object?>)['access_token'];
+    if (token is! String || token.isEmpty) {
+      throw const PublishException('Auth answered 200 without access_token.');
+    }
+    _auth = {'authorization': 'Bearer $token', 'apikey': anonKey};
+  });
+
+  /// Whether the signed-in user is a publisher, or `null` when the SQL setup
+  /// that answers it is not applied.
+  ///
+  /// Asked right after the login, so a missing grant fails before the build
+  /// instead of as a 403 in the middle of the upload.
+  Future<bool?> isPublisher() =>
+      _net('checking publisher rights', retry: true, () async {
+        final response = await _open(
+          'POST',
+          Uri.parse('$url/rest/v1/rpc/app_distribution_is_publisher'),
+          {..._auth, 'content-type': 'application/json'},
+          utf8.encode('{}'),
+        );
+        final body = await _read(response);
+        if (response.statusCode == 200) return body.trim() == 'true';
+        if (response.statusCode == 404) return null;
+        throw PublishException(
+          'Could not check the publisher rights (HTTP '
+          '${response.statusCode}).\n${cut(body)}',
+        );
+      });
+
+  /// The text of a public object, or `null` when it does not exist.
+  ///
+  /// Reads through the same public URL the app polls, without credentials:
+  /// what is checked here is exactly what the devices see.
+  Future<String?> readPublic(String path) =>
+      _net('reading $path', retry: true, () async {
+        final response = await _open('GET', Uri.parse(publicUrl(path)), {
+          // Objects are cached for 60 s: a proxy could answer with the
+          // previous publish otherwise.
+          'cache-control': 'no-cache',
+        });
+        final body = await _read(response);
+        if (response.statusCode == 200) return body;
+        if (_status(response.statusCode, body) == 404) return null;
+        throw PublishException(
+          'Could not read ${publicUrl(path)} (HTTP ${response.statusCode}).\n'
+          '${cut(body)}',
+        );
+      });
+
+  /// Uploads the APK [file] to [path], overwriting it.
+  ///
+  /// Above one chunk it goes through TUS, as dragging a file into Studio does:
+  /// a single large POST is refused with 413 by nginx or the storage API.
+  Future<void> uploadApk(String path, File file) async {
+    final size = file.lengthSync();
+    if (size > tusChunkSize) return _uploadResumable(path, file, size);
+    await _upload(path, file.openRead(), size, _apkType);
+    out.writeln('  uploaded $path');
+  }
+
+  /// Uploads [text] to [path], overwriting it.
+  Future<void> uploadText(String path, String text, String contentType) {
+    final bytes = utf8.encode(text);
+    return _upload(path, Stream.value(bytes), bytes.length, contentType);
+  }
+
+  Future<void> _upload(
+    String path,
+    Stream<List<int>> body,
+    int size,
+    String contentType,
+  ) => _net('uploading $path', () async {
+    final response = await _open(
+      'POST',
+      Uri.parse('$url/storage/v1/object/$bucket/$path'),
+      {
+        ..._auth,
+        'content-type': contentType,
+        // Without upsert, publishing the same version again is a 409.
+        'x-upsert': 'true',
+        // Short, because republishing during tests is routine: with the
+        // default hour the CDN would serve the old file for the rest of it.
+        'cache-control': 'max-age=60',
+      },
+      body,
+      size,
+    );
+    final text = await _read(response);
+    if (response.statusCode >= 300) {
+      throw PublishException(
+        explainHttpError(response.statusCode, text, size, bucket),
+      );
+    }
+  });
+
+  /// TUS upload: a POST creates the upload, then one PATCH per chunk. The
+  /// offset always comes from the server's answer, not a local count, which
+  /// is what lets the protocol re-anchor if a chunk is half accepted.
+  Future<void> _uploadResumable(String path, File file, int size) =>
+      _net('uploading $path', () async {
+        final endpoint = Uri.parse('$url/storage/v1/upload/resumable');
+        String b64(String v) => base64.encode(utf8.encode(v));
+        final created = await _open('POST', endpoint, {
+          ..._auth,
+          'tus-resumable': '1.0.0',
+          'upload-length': '$size',
+          'upload-metadata': [
+            'bucketName ${b64(bucket)}',
+            'objectName ${b64(path)}',
+            'contentType ${b64(_apkType)}',
+            'cacheControl ${b64('60')}',
+          ].join(','),
+          'x-upsert': 'true',
+        });
+        final createdBody = await _read(created);
+        if (created.statusCode != 201) {
+          throw PublishException(
+            explainHttpError(created.statusCode, createdBody, size, bucket),
+          );
+        }
+        final location = created.headers.value('location');
+        if (location == null || location.isEmpty) {
+          throw const PublishException(
+            'Storage created the upload but sent no Location header.',
+          );
+        }
+        // Location may be relative; resolving covers both.
+        final target = endpoint.resolve(location);
+
+        var offset = 0;
+        while (offset < size) {
+          final end = min(offset + tusChunkSize, size);
+          final response = await _open(
+            'PATCH',
+            target,
+            {
+              ..._auth,
+              'tus-resumable': '1.0.0',
+              'upload-offset': '$offset',
+              'content-type': 'application/offset+octet-stream',
+            },
+            file.openRead(offset, end),
+            end - offset,
+          );
+          final body = await _read(response);
+          if (response.statusCode != 204) {
+            throw PublishException(
+              explainHttpError(response.statusCode, body, end - offset, bucket),
+            );
+          }
+          final confirmed = int.tryParse(
+            response.headers.value('upload-offset') ?? '',
+          );
+          if (confirmed == null || confirmed <= offset) {
+            throw PublishException(
+              'Storage accepted a chunk but answered Upload-Offset '
+              '"${response.headers.value('upload-offset')}": the upload '
+              'would not move forward.',
+            );
+          }
+          offset = confirmed;
+          out.writeln('  uploading $path: ${offset * 100 ~/ size}%');
+        }
+      });
+
+  /// Checks that the public URL serves an object of [size] bytes.
+  ///
+  /// The upload order protects against uploads that fail, not against one the
+  /// server accepts and does not keep: a bucket once had latest.json pointing
+  /// at an empty version folder, and every device asked for a missing APK on
+  /// each start. Reading back through the manifest's URL catches it before
+  /// the pointer moves.
+  ///
+  /// `Range: bytes=0-0` because HEAD answered 400 on a self-hosted instance,
+  /// and Content-Range carries the total size for free.
+  Future<void> verifyApk(String path, int size) =>
+      _net('checking $path', retry: true, () async {
+        final response = await _open('GET', Uri.parse(publicUrl(path)), {
+          'range': 'bytes=0-0',
+          'cache-control': 'no-cache',
+        });
+        final ok = response.statusCode >= 200 && response.statusCode < 300;
+        // On success, do not download the APK a server ignoring Range sends.
+        final body = ok ? '' : await _read(response);
+        if (ok) await response.listen(null).cancel();
+        final problem = explainApkCheck(
+          status: response.statusCode,
+          contentRange: response.headers.value('content-range'),
+          contentLength: response.headers.contentLength,
+          expected: size,
+        );
+        if (problem != null) {
+          throw PublishException('$problem\n${publicUrl(path)}\n${cut(body)}');
+        }
+      });
+
+  /// Whether the bucket is public, or `null` when it does not exist.
+  Future<bool?> bucketIsPublic() =>
+      _net('reading bucket $bucket', retry: true, () async {
+        final response = await _open(
+          'GET',
+          Uri.parse('$url/storage/v1/bucket/$bucket'),
+          _auth,
+        );
+        final body = await _read(response);
+        if (response.statusCode == 200) {
+          return (jsonDecode(body) as Map<String, Object?>)['public'] == true;
+        }
+        if (_status(response.statusCode, body) == 404) return null;
+        throw PublishException(
+          explainHttpError(response.statusCode, body, 0, bucket),
+        );
+      });
+
+  /// Creates the bucket, public so the app downloads by plain URL, with the
+  /// file types of the SQL setup (which keeps those of an existing bucket).
+  Future<void> createBucket() => _net('creating bucket $bucket', () async {
+    final bucketJson = {
+      'id': bucket,
+      'name': bucket,
+      'public': true,
+      'allowed_mime_types': [_apkType, 'application/json'],
+    };
+    final response = await _open('POST', Uri.parse('$url/storage/v1/bucket'), {
+      ..._auth,
+      'content-type': 'application/json',
+    }, utf8.encode(jsonEncode(bucketJson)));
+    final body = await _read(response);
+    if (response.statusCode >= 300) {
+      throw PublishException(
+        explainHttpError(response.statusCode, body, 0, bucket),
+      );
+    }
+  });
+
+  Future<HttpClientResponse> _open(
+    String method,
+    Uri uri,
+    Map<String, String> headers, [
+    Object? body,
+    int? length,
+  ]) async {
+    final request = await _client.openUrl(method, uri);
+    headers.forEach(request.headers.set);
+    if (body is List<int>) {
+      request.contentLength = body.length;
+      request.add(body);
+    } else if (body is Stream<List<int>>) {
+      // Streamed with a fixed length: an APK of 100 MB is not loaded in RAM.
+      request.contentLength = length!;
+      await request.addStream(body);
+    } else {
+      request.contentLength = 0;
+    }
+    return request.close();
+  }
+
+  static Future<String> _read(HttpClientResponse response) =>
+      response.transform(const Utf8Decoder(allowMalformed: true)).join();
+
+  /// Runs [action], turning transport failures into an explanation. With
+  /// [retry], a TLS or socket failure is tried three times first.
+  ///
+  /// Only transport failures are retried: a flaky TLS handshake used to cost
+  /// a whole publish after minutes of build, while a wrong password or a 413
+  /// does not change by insisting.
+  Future<T> _net<T>(
+    String what,
+    Future<T> Function() action, {
+    bool retry = false,
+  }) async {
+    const attempts = 3;
+    for (var i = 1; ; i++) {
+      try {
+        return await action();
+      } on IOException catch (e) {
+        final transport = e is HandshakeException || e is SocketException;
+        if (transport && retry && i < attempts) {
+          out.writeln('  $what failed ($e); attempt ${i + 1} of $attempts');
+          await Future<void>.delayed(Duration(seconds: 2 * i));
+          continue;
+        }
+        throw PublishException(switch (e) {
+          // Turning verification off would be the easy and wrong fix: the
+          // credentials travel on this channel.
+          HandshakeException() =>
+            'TLS failed while $what at $url:\n$e\nA self-hosted instance '
+                'with its own CA needs that CA installed in the system.',
+          SocketException() ||
+          HttpException() => 'Could not connect to $url while $what:\n$e',
+          _ => '$what failed: $e',
+        });
+      }
+    }
+  }
+}
+
+/// The status Storage means: it often answers HTTP 400 with the real one
+/// (`"statusCode":"404"`, `"403"`) inside the JSON body.
+int _status(int http, String body) {
+  final inner = RegExp(r'"statusCode"\s*:\s*"?(\d{3})').firstMatch(body);
+  return http == 400 && inner != null ? int.parse(inner[1]!) : http;
+}
+
+/// Explains an error status from Storage in terms of what to check.
+String explainHttpError(int status, String body, int size, String bucket) {
+  final mb = (size / 1024 / 1024).toStringAsFixed(1);
+  return switch (_status(status, body)) {
+    // On self-hosted the cut can come from three places; the BODY says which:
+    // nginx answers HTML, the storage API answers JSON.
+    413 =>
+      'HTTP 413: the file ($mb MB) is above a size limit on the way.\n'
+          'Check, in order: the file size limit of bucket `$bucket`, the '
+          'FILE_SIZE_LIMIT of\nthe storage API, and client_max_body_size of '
+          'the nginx/proxy in front of it.\n'
+          'Who answered (HTML = nginx/proxy, JSON = storage API):\n${cut(body)}',
+    // The login can succeed and the WRITE be refused: the policy is the
+    // likelier suspect.
+    401 || 403 =>
+      'HTTP $status: Storage refused the request.\n'
+          'With the publisher login, the user must be a publisher:\n'
+          '  insert into public.app_distribution_publishers (user_id)\n'
+          "  select id from auth.users where email = '…';\n"
+          'and the policies of `dart run supabase_app_distribution init` must '
+          'be applied.\n'
+          'With the service role key, check it belongs to this project.\n'
+          '${cut(body)}',
+    404 =>
+      'HTTP $status: bucket `$bucket` not found in this project.\n'
+          'Create it with `dart run supabase_app_distribution init`.\n'
+          '${cut(body)}',
+    _ => 'HTTP $status from Storage.\n${cut(body)}',
+  };
+}
+
+/// Why the APK is not served as published, or `null` when it is.
+///
+/// The size is compared when the server states one (Content-Range of a 206,
+/// or Content-Length of a full 200); otherwise existing is enough, and the
+/// SHA-256 in the manifest stays the strong check, on the device.
+String? explainApkCheck({
+  required int status,
+  required String? contentRange,
+  required int contentLength,
+  required int expected,
+}) {
+  if (status < 200 || status >= 300) {
+    return 'The APK is NOT reachable at its public URL (HTTP $status), so '
+        'latest.json was NOT updated.\nDevices stay on the previous release, '
+        'which is right: pointing them at a missing\nfile would fail the '
+        'download on every start. Check that the upload reached the bucket, '
+        'that the bucket is public, and run again.';
+  }
+  final slash = contentRange?.lastIndexOf('/') ?? -1;
+  final total = slash < 0
+      ? (status == 200 && contentLength >= 0 ? contentLength : null)
+      : int.tryParse(contentRange!.substring(slash + 1).trim());
+  if (total != null && total != expected) {
+    return 'The APK on the server has $total bytes, but the one published has '
+        '$expected: the upload did not arrive whole.\nlatest.json was NOT '
+        'updated; run again.';
+  }
+  return null;
+}
