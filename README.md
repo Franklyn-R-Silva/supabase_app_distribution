@@ -253,6 +253,10 @@ Supabase Studio is read leniently: `"12"` is accepted as build 12.
   with another key. The publisher refuses such an APK unless you pass
   `--allow-new-signing-key`; after that, every user has to uninstall and
   install again by hand, losing the app's data.
+- **A registered app, from 2027.** Certified Android devices will only update
+  apps registered by a verified developer. Register the app and its signing
+  key before then: see
+  [Developer verification](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md#developer-verification).
 - **The bucket is public.** Anyone with the URL can download the APK. Put
   nothing in it you would not hand out.
 - **Not for apps from Google Play.** Play's policy forbids an app it
