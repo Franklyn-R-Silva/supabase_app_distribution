@@ -348,6 +348,8 @@ supabase_app_distribution:
         ['rollout', '50', '60'],
         ['halt', '50'],
         ['promote', '--yes'],
+        ['halt', '--no-notify'],
+        ['link', '--no-notify'],
         ['prune', '--rollout', '5', '--keep', '2'],
         ['--rollout', '10', '--mandatory'],
         ['--rollout', '10', '--min-build', '3'],

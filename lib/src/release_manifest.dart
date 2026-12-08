@@ -39,6 +39,14 @@ abstract final class StorageLayout {
   /// The APK of one build; with [abi], its APK for that ABI only.
   static String apk(String folder, String semver, int build, {String? abi}) =>
       '$folder/$semver/$build/app-${abi == null ? '' : '$abi-'}release.apk';
+
+  /// The public Realtime Broadcast topic on which the publisher tells the
+  /// apps of [folder] to check now, once [latest] has moved.
+  static String releaseTopic(String folder) => 'app_distribution:$folder';
+
+  /// The Broadcast event sent on [releaseTopic]. It carries no data:
+  /// [latest] stays the only source of truth.
+  static const String releaseEvent = 'release';
 }
 
 /// The manifest the publisher writes and the app reads.

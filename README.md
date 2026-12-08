@@ -142,7 +142,8 @@ runApp(MaterialApp(
 ```
 
 `UpdateGate` checks when the app starts and each time it comes back to the
-foreground, and every `checkEvery` if set, for an app that stays open all day.
+foreground, and every `checkEvery` if set, for an app that stays open all day;
+with `listenForReleases`, also soon after a publish, over Supabase Realtime.
 An optional update shows a banner with "Update" and "Not now". A
 required one replaces the app with a screen that cannot be dismissed. To
 restyle them, add an `UpdateGateTheme`; to draw your own UI, pass
