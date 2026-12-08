@@ -1042,16 +1042,23 @@ Next:
     final fromFile = dotEnv.existsSync()
         ? parseDotEnv(dotEnv.readAsStringSync())
         : const <String, String>{};
-    // Publish and init, which read the password or secret key. Not link,
-    // prune or a dry run: they upload no APK, and prune must stay free to
-    // delete builds that already carry a key.
+    // Publish and init refuse. Link, prune and a dry run upload no APK, so
+    // they only warn: prune must stay free to delete builds that carry a key.
+    // Commented lines count: the APK carries the whole file.
+    final shipped = dotEnv.existsSync()
+        ? parseDotEnv(
+            dotEnv.readAsStringSync().replaceAll(
+              RegExp(r'^[ \t]*#+', multiLine: true),
+              '',
+            ),
+          )
+        : const <String, String>{};
     final secrets = [
-      if (refuseBundledSecrets)
-        for (final key in const [
-          'SUPABASE_PUBLISHER_PASSWORD',
-          'SUPABASE_SERVICE_ROLE_KEY',
-        ])
-          if ((fromFile[key] ?? '').isNotEmpty) key,
+      for (final key in const [
+        'SUPABASE_PUBLISHER_PASSWORD',
+        'SUPABASE_SERVICE_ROLE_KEY',
+      ])
+        if ((shipped[key] ?? '').isNotEmpty) key,
     ];
     // Valid YAML: readPubspecOptions has refused anything else.
     final doc = secrets.isEmpty ? null : loadYaml(pubspec);
@@ -1067,14 +1074,16 @@ Next:
     }
 
     if (assets is List<Object?> && assets.any(shipsDotEnv)) {
-      final names = secrets.join(' and ');
-      throw PublishException(
-        '.env holds $names, and pubspec.yaml lists .env under '
-        '`flutter: assets:`,\nso every build carries .env inside the APK, '
-        'which anyone can download from the\npublic bucket. Move $names from '
-        '.env to the environment (or to your CI\nsecrets). If an APK with it '
-        'is already out, change the password or secret key too.',
-      );
+      final message =
+          '.env holds ${secrets.join(' and ')}, and pubspec.yaml lists .env '
+          'under `flutter: assets:`,\nso every build carries .env inside the '
+          'APK, which anyone can download from the\npublic bucket. Delete the '
+          'line (a commented one ships too) and set it in the\nenvironment '
+          '(or in your CI secrets). Then build the APK again: one built\n'
+          'before still carries it. If an APK with it is already out, change '
+          'the password\nor secret key too.';
+      if (refuseBundledSecrets) throw PublishException(message);
+      err.writeln('warning: $message');
     }
     return (
       pubspec: pubspec,
@@ -1107,7 +1116,8 @@ Next:
     }
     // A warning, not a refusal: self-hosted test setups run on plain http.
     if (uri.isScheme('http') &&
-        !const {'localhost', '127.0.0.1', '::1'}.contains(uri.host)) {
+        uri.host != 'localhost' &&
+        !(InternetAddress.tryParse(uri.host)?.isLoopback ?? false)) {
       err.writeln(
         'warning: SUPABASE_URL is http, not https: the password or secret key '
         'travels\nunencrypted, and anyone on the way can swap the APK a device '
