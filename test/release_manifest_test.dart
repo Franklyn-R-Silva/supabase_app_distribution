@@ -86,6 +86,15 @@ void main() {
     expect(m.isRequiredFor(1), isFalse);
     expect(m.publishedAt, isNull);
     expect(m.apks, isEmpty); // A manifest from before per-ABI APKs.
+    expect(m.minSdk, isNull); // And from before minSdk.
+  });
+
+  test('round-trips minSdk, and leaves it out when unknown', () {
+    final m = ReleaseManifest.fromJson({...manifest.toJson(), 'minSdk': '24'});
+    expect(m.minSdk, 24);
+    expect(ReleaseManifest.decode(m.encode()).minSdk, 24);
+    expect(manifest.minSdk, isNull);
+    expect(manifest.toJson(), isNot(contains('minSdk')));
   });
 
   test('rejects missing, blank and non-integer required fields', () {

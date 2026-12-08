@@ -277,7 +277,8 @@ Future<String> _dryRun() async {
         out: out,
         err: out,
         signingCert: (_) async => _signingKey,
-        apkBadging: (_) async => (package: 'com.example.app', versionCode: 11),
+        apkBadging: (_) async =>
+            (package: 'com.example.app', versionCode: 11, minSdk: null),
       ).run(['--dry-run']),
       // flutter_test answers every request with HTTP 400; this one is real.
       _RealHttp(),

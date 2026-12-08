@@ -194,7 +194,8 @@ class Publisher {
     StringSink? err,
     CommandRunner? runCommand,
     Future<String> Function(File apk)? signingCert,
-    Future<({String package, int versionCode})> Function(File apk)? apkBadging,
+    Future<({String package, int versionCode, int? minSdk})> Function(File apk)?
+    apkBadging,
     String? packageRoot,
     String? Function()? readLine,
   }) : root = root ?? Directory.current.path,
@@ -223,7 +224,9 @@ class Publisher {
 
   final CommandRunner _run;
   final Future<String> Function(File apk)? _signingCert;
-  final Future<({String package, int versionCode})> Function(File apk)?
+  final Future<({String package, int versionCode, int? minSdk})> Function(
+    File apk,
+  )?
   _apkBadging;
   final String? _packageRoot;
   final String? Function() _readLine;
@@ -474,6 +477,7 @@ class Publisher {
               String? cert,
               int size,
               String sha256,
+              int? minSdk,
             })
           >[];
       for (final MapEntry(key: abi, value: apkPath) in apkPaths.entries) {
@@ -497,8 +501,7 @@ class Publisher {
           );
         }
 
-        // Recorded for the next publish; each ABI's APK has the same one.
-        package = await _checkApk(
+        final badging = await _checkApk(
           apk,
           // The APK on disk predates the build a real run would make.
           build: dryRun && building ? null : buildNumber,
@@ -507,6 +510,8 @@ class Publisher {
           needsAapt2: needsAapt2,
           publishedPackage: published?.packageName,
         );
+        // Recorded for the next publish; each ABI's APK has the same one.
+        package = badging?.package;
         // An APK built before carries the .env of that day, not today's, and
         // may predate removing .env from the assets.
         if (!building) {
@@ -538,6 +543,7 @@ class Publisher {
           ),
           size: apk.lengthSync(),
           sha256: '${await sha256.bind(apk.openRead()).first}',
+          minSdk: badging?.minSdk,
         ));
       }
       // Each device installs its own APK over the same app: one key for all.
@@ -547,6 +553,17 @@ class Publisher {
           '${apks.map((a) => '  ${a.abi}: ${a.cert}').join('\n')}\n'
           'Build them all with the release keystore.',
         );
+      }
+      // The manifest has one minSdk, which the app checks before offering it.
+      if (apks.map((a) => a.minSdk).toSet().length > 1) {
+        throw PublishException(
+          'The APKs need different Android versions (minSdk):\n'
+          '${apks.map((a) => '  ${a.abi}: ${a.minSdk}').join('\n')}\n'
+          'Build them all at once, from the same source.',
+        );
+      }
+      if (split && apks.every((a) => a.abi != 'armeabi-v7a')) {
+        _warnNoArm32(minSupported);
       }
 
       final top = apks.first;
@@ -569,6 +586,7 @@ class Publisher {
               sizeBytes: a.size,
             ),
         },
+        minSdk: top.minSdk,
       );
       final json = manifest.encode();
       final pointerJson = _atPercent(manifest, rollout).encode();
@@ -851,8 +869,8 @@ class Publisher {
 
   /// Refuses an APK whose versionCode is not [build] (null: not checked),
   /// whose package is not [publishedPackage] or, with [folderFromGradle], not
-  /// [folder]. Returns the package, or `null` when aapt2 cannot run.
-  Future<String?> _checkApk(
+  /// [folder]. Returns its badging, or `null` when aapt2 cannot run.
+  Future<({String package, int versionCode, int? minSdk})?> _checkApk(
     File apk, {
     required int? build,
     required String folder,
@@ -860,7 +878,7 @@ class Publisher {
     required bool needsAapt2,
     required String? publishedPackage,
   }) async {
-    final ({String package, int versionCode}) badging;
+    final ({String package, int versionCode, int? minSdk}) badging;
     try {
       badging =
           await (_apkBadging?.call(apk) ??
@@ -890,7 +908,26 @@ class Publisher {
     );
     if (problem != null) throw PublishException('${apk.path}:\n$problem');
     out.writeln('APK ${badging.package}, versionCode ${badging.versionCode}.');
-    return badging.package;
+    return badging;
+  }
+
+  /// Warns that a per-ABI release without an `armeabi-v7a` APK is never
+  /// offered to 32-bit devices, louder when builds below [minSupported] must
+  /// update: those devices escape it.
+  void _warnNoArm32(int? minSupported) {
+    const who =
+        'Devices that run only 32-bit ARM code (older and low-end phones, '
+        'Android Go)';
+    out.writeln(
+      minSupported == null
+          ? 'warning: no armeabi-v7a APK. $who are not offered\nthis '
+                'release and stay on the build they have.'
+          : '\nWARNING: builds below $minSupported must update, but there is '
+                'no armeabi-v7a APK.\n$who cannot\ninstall this release, so '
+                'they are not made to: they keep running the build they\n'
+                'have, with no update screen. Build armeabi-v7a too to '
+                'require it of every device.\n',
+    );
   }
 
   /// The signing key to record in the manifest, after refusing one that

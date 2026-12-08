@@ -360,6 +360,7 @@ void main() {
     List<String> abis = const [],
     Map<String, int> versionCodes = const {},
     Map<String, String> certs = const {},
+    Map<String, int> minSdks = const {},
     // Another publish uploading while this one builds.
     void Function()? duringBuild,
   }) => Publisher(
@@ -397,6 +398,7 @@ void main() {
                 versionCodes[apk.uri.pathSegments.last] ??
                 versionCode ??
                 readPubspecVersion(pubspec('')).build!,
+            minSdk: minSdks[apk.uri.pathSegments.last],
           )
         : throw const BuildToolUnavailable('aapt2 not found.'),
     readLine: () => answer,
@@ -548,6 +550,67 @@ supabase_app_distribution:
     expect(await split(), 0, reason: '$err');
     expect(fake.objects.keys.where((k) => k.contains('x86_64')), isEmpty);
     expect(fake.manifest('downloads_app/$folder/latest.json').apks.keys, both);
+  });
+
+  test('records the minSdk of the APK, the same for every ABI', () async {
+    pubspec();
+    const latest = 'downloads_app/$folder/latest.json';
+    expect(
+      await run(['--notes', 'x'], minSdks: {'app-release.apk': 24}),
+      0,
+      reason: '$err',
+    );
+    expect(fake.manifest(latest).minSdk, 24);
+
+    // Unknown: left out, as in the manifests from before it.
+    expect(await run(['--notes', 'x']), 0, reason: '$err');
+    expect(utf8.decode(fake.objects[latest]!), isNot(contains('minSdk')));
+
+    // The app checks one minSdk for the whole release.
+    expect(
+      await run(
+        ['--split-per-abi', '--notes', 'x'],
+        abis: ['arm64-v8a', 'armeabi-v7a'],
+        minSdks: {
+          'app-arm64-v8a-release.apk': 24,
+          'app-armeabi-v7a-release.apk': 21,
+        },
+      ),
+      1,
+    );
+    expect(err.toString(), contains('need different Android versions'));
+  });
+
+  test('warns when a per-ABI release leaves out armeabi-v7a, louder when '
+      'older builds must update', () async {
+    pubspec();
+    Future<int> split(List<String> abis, [List<String> extra = const []]) =>
+        run(['--split-per-abi', '--notes', 'x', ...extra], abis: abis);
+
+    expect(await split(['arm64-v8a', 'armeabi-v7a']), 0, reason: '$err');
+    expect(await run(['--notes', 'x']), 0, reason: '$err'); // A single APK.
+    expect(out.toString(), isNot(contains('no armeabi-v7a APK')));
+
+    expect(await split(['arm64-v8a', 'x86_64']), 0, reason: '$err');
+    expect(
+      out.toString(),
+      contains(
+        'warning: no armeabi-v7a APK. Devices that run only 32-bit ARM code',
+      ),
+    );
+    expect(out.toString(), isNot(contains('WARNING')));
+
+    expect(await split(['arm64-v8a'], ['--mandatory']), 0, reason: '$err');
+    expect(
+      out.toString(),
+      allOf(
+        contains(
+          'WARNING: builds below 6 must update, but there is no '
+          'armeabi-v7a APK.',
+        ),
+        contains('no update screen'),
+      ),
+    );
   });
 
   test('raises the build above the published one and keeps the signing pin '

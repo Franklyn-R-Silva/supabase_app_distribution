@@ -117,6 +117,8 @@ class SupabaseAppDistributionPlugin :
             "cacheDir" to context.cacheDir.path,
             // In the device's order of preference; the codec takes a List, not an array.
             "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
+            // Compared with a release's minSdk: one it cannot install is not offered.
+            "sdk" to Build.VERSION.SDK_INT,
             // Kept until the app's data is cleared, unlike the cache, and left
             // out of Auto Backup, so a restore never brings it to a new device.
             "noBackupDir" to context.noBackupFilesDir.path,

@@ -109,6 +109,12 @@ class SupabaseAppDistribution {
   /// installed build ([ReleaseManifest.isRequiredFor]), that one is returned
   /// instead, so a forced update holds offline too.
   ///
+  /// A release this device can never install, one whose
+  /// [ReleaseManifest.minSdk] is above its Android version or one published
+  /// per ABI with no APK for its processor, is never returned, online or
+  /// offline: it would block the app for good if it were required. The app
+  /// stays on its build until a release it can install.
+  ///
   /// Throws [UpdateException].
   Future<ReleaseManifest?> checkForUpdate() async {
     if (!_isAndroid) return null;
@@ -135,7 +141,9 @@ class SupabaseAppDistribution {
       release = await latest;
     } on UpdateException {
       final last = await _read(saved);
-      if (last != null && last.isRequiredFor(installed)) {
+      if (last != null &&
+          last.isRequiredFor(installed) &&
+          _installable(last, info)) {
         return _forDevice(last, info);
       }
       rethrow;
@@ -162,7 +170,9 @@ class SupabaseAppDistribution {
         await _candidate(info, pending, above: release?.build ?? 0) ?? release;
     if (offer == null) return null;
     // The device's own APK, so the size shown is the one it downloads.
-    if (offer.build > installed) return _forDevice(offer, info);
+    if (offer.build > installed) {
+      return _installable(offer, info) ? _forDevice(offer, info) : null;
+    }
     // Up to date: the APK of the update just installed, and any download cut
     // short, are dead weight.
     final apk = _apk(info);
@@ -188,10 +198,36 @@ class SupabaseAppDistribution {
     try {
       final candidate = await pending;
       if (candidate == null || candidate.build <= above) return null;
-      return candidate.isInRollout(await _installId(info)) ? candidate : null;
+      return candidate.isInRollout(await _installId(info)) &&
+              _installable(candidate, info)
+          ? candidate
+          : null;
     } on Exception {
       return null; // The install id could not be kept.
     }
+  }
+
+  // Whether this device can install [release]. One that needs a newer Android
+  // or has no APK for its processor fails on every try, and would block the
+  // app for good if required, so it is not offered (#104); download() still
+  // refuses the second.
+  static bool _installable(ReleaseManifest release, Map<String, Object?> info) {
+    final sdk = info['sdk'] as int?;
+    final abis = info['supportedAbis'] as List<Object?>? ?? const [];
+    String? why;
+    if (sdk != null && sdk < (release.minSdk ?? 0)) {
+      why = 'it needs Android API ${release.minSdk}, this device has $sdk';
+    } else if (release.apks.isNotEmpty &&
+        abis.isNotEmpty &&
+        !abis.any(release.apks.containsKey)) {
+      why = 'it has no APK for the ABIs of this device (${abis.join(', ')})';
+    }
+    if (why != null) {
+      debugPrint(
+        'supabase_app_distribution: build ${release.build} not offered: $why.',
+      );
+    }
+    return why == null;
   }
 
   // 128 random bits, written once. In noBackupDir, which Android leaves out

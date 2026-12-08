@@ -80,21 +80,27 @@ void main() {
     });
   });
 
-  test('parseBadging reads the package line of aapt2', () {
+  test('parseBadging reads the package line of aapt2 and the minSdk', () {
     expect(
       parseBadging(
         "package: name='com.example.shop' versionCode='13' "
         "versionName='1.4.0' platformBuildVersionName='15'\n"
-        "sdkVersion:'21'\n",
+        "sdkVersion:'21'\n"
+        "targetSdkVersion:'35'\n",
       ),
-      (package: 'com.example.shop', versionCode: 13),
+      (package: 'com.example.shop', versionCode: 13, minSdk: 21),
     );
+    expect(parseBadging("package: name='a' versionCode='1'\n"), (
+      package: 'a',
+      versionCode: 1,
+      minSdk: null,
+    ));
     expect(parseBadging("sdkVersion:'21'\n"), isNull);
     expect(parseBadging("package: name='a' versionName='1'\n"), isNull);
   });
 
   test('explainApkMismatch checks the versionCode, then the package', () {
-    const badging = (package: 'com.a', versionCode: 12);
+    const badging = (package: 'com.a', versionCode: 12, minSdk: 21);
     String? explain(int? build, String folder, {bool gradle = true}) =>
         explainApkMismatch(
           badging: badging,

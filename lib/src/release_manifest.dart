@@ -67,6 +67,7 @@ class ReleaseManifest {
     this.minSupportedBuild,
     this.signingCertSha256,
     this.packageName,
+    this.minSdk,
     this.apks = const {},
     this.rolloutPercent,
   });
@@ -111,6 +112,7 @@ class ReleaseManifest {
       minSupportedBuild: _int(json['minSupportedBuild']),
       signingCertSha256: _text(json['signingCertSha256'])?.toLowerCase(),
       packageName: _text(json['packageName']),
+      minSdk: _int(json['minSdk']),
       apks: {
         if (json['apks'] case final Map<String, Object?> apks)
           for (final MapEntry(:key, :value) in apks.entries)
@@ -173,6 +175,11 @@ class ReleaseManifest {
   /// before it, or without aapt2.
   final String? packageName;
 
+  /// The lowest Android API level the APK installs on (its `minSdkVersion`),
+  /// `null` when unknown. A device below it never gets this release from
+  /// `checkForUpdate()`, so a required one cannot block it.
+  final int? minSdk;
+
   /// The APK of each ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) when the
   /// release was published with `--split-per-abi`, else empty. In the
   /// published manifest, [url], [sha256] and [sizeBytes] are then the
@@ -222,6 +229,7 @@ class ReleaseManifest {
     'minSupportedBuild': minSupportedBuild,
     'signingCertSha256': signingCertSha256,
     'packageName': ?packageName,
+    'minSdk': ?minSdk,
     if (apks.isNotEmpty)
       'apks': {
         for (final MapEntry(:key, :value) in apks.entries)
