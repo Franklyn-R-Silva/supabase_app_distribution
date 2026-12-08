@@ -35,6 +35,7 @@ Usage, from the root of the Flutter app:
                                                  delete all but the newest n
                                                  builds and the one latest.json
                                                  points at
+  dart run supabase_app_distribution link        print the published APK's link
 
 Options:
   --dry-run                Check and print everything; build, edit and upload
@@ -84,7 +85,7 @@ parseArguments(List<String> args) {
     if (arg == '-h') {
       flags.add('--help');
     } else if (!arg.startsWith('--')) {
-      if (command != null || (arg != 'init' && arg != 'prune')) {
+      if (command != null || !const {'init', 'link', 'prune'}.contains(arg)) {
         throw FormatException('Unexpected argument "$arg".');
       }
       command = arg;
@@ -104,13 +105,13 @@ parseArguments(List<String> args) {
       }
     }
   }
-  if (command == 'init') {
+  if (command != null && command != 'prune') {
     final extra = [
       ...flags.where((f) => f != '--help'),
       ...options.keys.where((o) => o != '--bucket'),
     ];
     if (extra.isNotEmpty) {
-      throw FormatException('init does not take ${extra.join(', ')}.');
+      throw FormatException('$command does not take ${extra.join(', ')}.');
     }
   }
   if (command == 'prune') {
@@ -135,7 +136,8 @@ parseArguments(List<String> args) {
 }
 
 /// `dart run supabase_app_distribution`: publishes the app at [root], sets it
-/// up with `init`, or deletes old builds with `prune`.
+/// up with `init`, deletes old builds with `prune`, or prints the install
+/// link with `link`.
 class Publisher {
   /// A publisher for the app at [root] (default: the current directory).
   ///
@@ -203,6 +205,8 @@ class Publisher {
         await _init(parsed.options);
       } else if (parsed.command == 'prune') {
         await _pruneCommand(parsed.flags, parsed.options);
+      } else if (parsed.command == 'link') {
+        await _link(parsed.options);
       } else {
         await _publish(parsed.flags, parsed.options);
       }
@@ -455,6 +459,39 @@ class Publisher {
         'Installed apps cannot read it either. Fix or delete it in Supabase '
         'Studio and run again.',
       );
+    }
+  }
+
+  /// Prints the public link of the published APK, for a device's first
+  /// install. Reads only public objects: needs no credentials.
+  Future<void> _link(Map<String, String> options) async {
+    final app = _loadApp(options);
+    final folder = app.config['folder'] ?? _applicationId();
+    _checkName(folder, 'folder', allowSlash: true);
+    final storage = Storage(
+      _url(app.settings, app.dotEnvKeys),
+      app.bucket,
+      out,
+    );
+    try {
+      final published = await _published(storage, folder);
+      if (published == null) {
+        throw const PublishException(
+          'Nothing to link: publish a release first with '
+          '`dart run supabase_app_distribution`.',
+        );
+      }
+      final size = published.sizeBytes;
+      // shortcut: the top-level APK only; per-ABI links come with #56.
+      out
+        ..writeln('size     ${size > 0 ? '${_mb(size)} MB' : 'not stated'}')
+        ..writeln('link     ${published.url}')
+        ..writeln(
+          'The link is to this build, not to the latest one: once installed, '
+          'the\napp updates itself.',
+        );
+    } finally {
+      storage.close();
     }
   }
 

@@ -772,6 +772,34 @@ supabase_app_distribution:
     });
   });
 
+  test('link prints the published APK without credentials, and fails '
+      'clearly before the first release', () async {
+    pubspec();
+    final env = {'SUPABASE_URL': fake.url};
+    expect(await run(['link'], env: env), 1);
+    expect(err.toString(), contains('Nothing to link: publish a release'));
+
+    publish(
+      const ReleaseManifest(
+        semver: '1.2.0',
+        build: 9,
+        url: 'https://cdn.example.com/app-release.apk',
+        sha256: keyA,
+        sizeBytes: 3 * 1024 * 1024,
+      ),
+    );
+    expect(await run(['link'], env: env), 0, reason: '$err');
+    expect(out.toString(), contains('Published: 1.2.0+9\nsize     3.0 MB\n'));
+    expect(
+      out.toString(),
+      contains('link     https://cdn.example.com/app-release.apk\n'),
+    );
+    // Only the public latest.json: no sign-in, no upload.
+    expect(fake.log.toSet(), {
+      'GET /storage/v1/object/public/downloads_app/$folder/latest.json',
+    });
+  });
+
   group('init', () {
     late Directory package;
     setUp(() {

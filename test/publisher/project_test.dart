@@ -316,6 +316,7 @@ supabase_app_distribution:
         parseArguments(['prune', '--keep', '2', '--yes']).command,
         'prune',
       );
+      expect(parseArguments(['link', '--bucket', 'b']).command, 'link');
     });
 
     test('refuses unknown options, stray arguments and misplaced flags', () {
@@ -328,6 +329,8 @@ supabase_app_distribution:
         ['prune', '--notes', 'x'],
         ['--keep', '2'],
         ['--yes'],
+        ['link', '--notes', 'x'],
+        ['link', 'init'],
       ]) {
         expect(
           () => parseArguments(args),

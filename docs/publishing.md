@@ -76,6 +76,43 @@ In this order, and each step stops the publish when it fails:
    `<folder>/latest.json`: the same manifest, the pointer last, so devices
    never see a release whose APK is not there.
 
+## First install
+
+Once a release is out, a device that does not have the app yet installs it
+from the APK's public link:
+
+```sh
+dart run supabase_app_distribution link
+```
+
+It reads `latest.json` and prints the version, the size and the link of the
+published APK. It needs only `SUPABASE_URL`, and fails when nothing is
+published yet. The link is to that build, not to "the latest": once
+installed, the app updates itself.
+
+Send the link to the device (chat, e-mail), or show it as a QR code with any
+QR tool, such as `qrencode -t ANSIUTF8 '<link>'`. On the device:
+
+1. Open the link in the browser and download the APK.
+2. Open the download. Android refuses to install it until you allow **Install
+   unknown apps** for the app that opened it: tap **Settings** on the prompt
+   and turn on **Allow from this source** (or Settings > Apps > Special app
+   access > Install unknown apps > the browser). On Android 7 it is the
+   global **Unknown sources** switch under Settings > Security.
+3. Go back and tap **Install**. Google Play Protect may warn about an app it
+   does not know; choose to install anyway.
+
+Since 30 September 2026 in Brazil, Indonesia, Singapore and Thailand, and
+worldwide in 2027, certified Android devices only install and update apps
+registered by a [verified developer](https://android-developers.googleblog.com/2026/03/android-developer-verification-rolling-out-to-all-developers.html).
+Register the app in the Android Developer Console (a free limited-distribution
+account covers up to 20 devices), or install with `adb` or the advanced flow.
+Details in [#73](https://github.com/Franklyn-R-Silva/supabase_app_distribution/issues/73).
+
+Later updates come through the app. To make them silent, allow **Install
+unknown apps** for the app itself too (see
+[silent updates](in-app-updates.md#silent-updates)).
+
 ## Options
 
 | Flag | Effect |
@@ -91,7 +128,8 @@ In this order, and each step stops the publish when it fails:
 | `-h`, `--help` | Usage. |
 
 `dart run supabase_app_distribution init [--bucket <name>]` sets up the bucket
-and the SQL, as described above.
+and the SQL, as described above. `dart run supabase_app_distribution link
+[--bucket <name>]` prints the install link (see [First install](#first-install)).
 
 ## Options in pubspec.yaml
 
