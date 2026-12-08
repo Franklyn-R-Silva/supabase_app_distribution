@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `UpdateGate` announces the download progress once to screen readers on the standard banner and the required screen, no longer twice (#106).
+- A long failure, such as an http error with the APK's whole link, no longer pushes "Try again" and "Not now" off a small screen at large text: the banners and the required screen show at most three lines of it, and screen readers still read it in full (#106).
+- With the system's "Remove animations" on, the bar or ring of an unknown progress (installing, or a download of unknown size) stands still, drawn full, instead of spinning (#106).
+- "Install" on an update whose APK was replaced since it showed, say by a background job that downloaded a newer release, checks again and installs that release instead of downloading the old one in full (#106).
 - A required update holds offline in more cases: the last manifest read is kept outside the app's cache, so clearing the cache or a cleaner app no longer forgets it (an app updated while offline keeps the one 0.1.0 cached), and a badly encoded answer, such as a captive portal's page, no longer skips it (#82).
 - The publisher gives up on a request that gets no answer within 2 minutes (plus time for the body it sends, enough for about 128 kbit/s) instead of hanging until CI kills the job, retrying reads; a 200 answer that is not Supabase's JSON (an HTML page from a proxy) stops it with a readable error instead of a crash; and a `SUPABASE_SERVICE_ROLE_KEY` that cannot see the bucket, such as the publishable key, fails before the build instead of at the upload (#78).
 - The publisher reads `latest.json` past the CDN (`cacheNonce`), so a publish right after a `--mandatory` one keeps its `minSupportedBuild` and signing key; without `latest.json` it takes them from the newest `release.json` (#78).

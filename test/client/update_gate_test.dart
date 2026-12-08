@@ -146,6 +146,29 @@ void main() {
     expect(find.text('Downloading the update… 50%'), findsOneWidget);
   });
 
+  testWidgets('Install after the APK changed takes the newer release', (
+    tester,
+  ) async {
+    final fake = FakeDistribution(fakeRelease())..downloaded = true;
+    await _pump(tester, fake);
+    expect(find.text('Install'), findsOneWidget);
+
+    // A background job downloaded build 9 over build 8's APK.
+    fake.downloaded = false;
+    fake.checking = Completer();
+    await tester.tap(find.text('Install'));
+    await tester.pump();
+    expect(fake.checks, 2);
+    expect(fake.downloads, isEmpty);
+
+    fake.downloaded = true;
+    fake.checking!.complete(fakeRelease(build: 9));
+    await tester.pump();
+    // Build 9 is ready: it installs, and build 8 is never downloaded again.
+    expect(fake.downloads, [9]);
+    expect(find.text('Installing the update…'), findsOneWidget);
+  });
+
   testWidgets('every layout says an update already downloaded is ready', (
     tester,
   ) async {

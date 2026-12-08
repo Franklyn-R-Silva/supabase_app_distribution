@@ -373,6 +373,18 @@ class _UpdateGateState extends State<UpdateGate> {
   }
 
   Future<void> _update() async {
+    // The ready APK may have been replaced since, say by a background job with
+    // a newer release's: check again rather than download the old one in full.
+    final shown = _release;
+    try {
+      if (_downloaded &&
+          shown != null &&
+          !await widget.distribution.isDownloaded(shown)) {
+        await _check();
+      }
+    } on Object {
+      // Only a label, as in _run: go on with the release shown.
+    }
     // A tap during a check (say, back from a cancelled installer) waits for
     // it, then updates to what it found. Without one it starts at once.
     if (_checking != null) await _checking;
