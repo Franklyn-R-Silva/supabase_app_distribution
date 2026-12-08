@@ -7,7 +7,9 @@ import 'package:crypto/crypto.dart' as crypto;
 /// ```text
 /// downloads_app/<folder>/latest.json                       <- the pointer apps read
 /// downloads_app/<folder>/candidate.json                    <- a staged rollout, if any
+/// downloads_app/<folder>/channels/<name>/latest.json       <- a release channel
 /// downloads_app/<folder>/<semver>/<build>/release.json     <- history, same content
+///                                                             (a channel's: with production's floor)
 /// downloads_app/<folder>/<semver>/<build>/app-release.apk
 /// downloads_app/<folder>/<semver>/<build>/app-<abi>-release.apk <- --split-per-abi
 /// ```
@@ -31,6 +33,13 @@ abstract final class StorageLayout {
   /// its [ReleaseManifest.rolloutPercent] gets, until it is promoted to
   /// [latest]. Apps on 0.1.x never read it.
   static String candidate(String folder) => '$folder/candidate.json';
+
+  /// The pointer of the release channel [name], such as `beta`, which only
+  /// the apps set to that channel read, besides [latest]. Its builds live
+  /// next to the others, so `promote --from <name>` moves [latest] to the
+  /// same APK.
+  static String channel(String folder, String name) =>
+      '$folder/channels/$name/latest.json';
 
   /// The manifest kept next to each build's APK.
   static String release(String folder, String semver, int build) =>

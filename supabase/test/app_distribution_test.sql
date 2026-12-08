@@ -289,6 +289,31 @@ begin
 end
 $$;
 
+\echo '== a publisher upserts a channel''s latest.json, at any depth; no one else can'
+do $$
+declare
+  v_as record;
+begin
+  perform test.act_as('authenticated', md5('alice')::uuid);
+  perform test.upsert(test.bucket(), 'com.example.app/channels/beta/latest.json');
+  perform test.upsert(test.bucket(), 'com.example.app/channels/beta/latest.json');
+  assert (select owner_id from storage.objects where name = 'com.example.app/channels/beta/latest.json') = 'replaced',
+         'the second upsert replaces the channel''s latest.json';
+  perform test.act_as('postgres');
+  for v_as in select * from (values ('authenticated', md5('bob')::uuid), ('anon', null)) v(role, user_id) loop
+    perform test.act_as(v_as.role, v_as.user_id);
+    perform test.expect_error(
+      format($q$select test.upsert(%L, 'com.example.app/channels/beta/latest.json')$q$, test.bucket()), '42501');
+    perform test.expect_error(
+      format($q$select test.upsert(%L, 'com.example.app/channels/alpha/latest.json')$q$, test.bucket()), '42501');
+    perform test.act_as('postgres');
+  end loop;
+  assert (select owner_id from storage.objects where name = 'com.example.app/channels/beta/latest.json') = 'replaced',
+         'untouched by the others';
+  delete from storage.objects;
+end
+$$;
+
 \echo '== a publisher cannot touch another bucket'
 do $$
 begin

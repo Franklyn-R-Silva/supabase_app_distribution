@@ -540,6 +540,160 @@ void main() {
       });
     });
 
+    group('channel', () {
+      const notFound = '{"statusCode":"404","error":"not_found"}';
+      // A new one each time: it keeps the app info of the test it first ran in.
+      SupabaseAppDistribution beta() =>
+          SupabaseAppDistribution(supabase, channel: 'beta');
+      late List<String> asked;
+      setUp(() => asked = []);
+
+      // Answers latest.json and the beta channel's; a missing one, and
+      // candidate.json, are not found.
+      Future<ReleaseManifest?> checkBeta({
+        ReleaseManifest? latest,
+        http.Response? channelAnswer,
+        http.Response? candidateAnswer,
+      }) => http.runWithClient(
+        beta().checkForUpdate,
+        () => MockClient((request) async {
+          final path = request.url.path;
+          asked.add(path);
+          if (path.endsWith('/com.example.app/channels/beta/latest.json')) {
+            return channelAnswer ?? http.Response(notFound, 400);
+          }
+          if (path.endsWith('/com.example.app/candidate.json')) {
+            return candidateAnswer ?? http.Response(notFound, 400);
+          }
+          if (path.endsWith('/com.example.app/latest.json') && latest != null) {
+            return http.Response(latest.encode(), 200);
+          }
+          return http.Response(notFound, 400);
+        }),
+      );
+      http.Response channel(int build, {int? minSupportedBuild}) =>
+          http.Response(
+            _release(
+              build: build,
+              minSupportedBuild: minSupportedBuild,
+            ).encode(),
+            200,
+          );
+
+      test('takes the higher build of the channel and latest.json', () async {
+        expect(
+          (await checkBeta(
+            latest: _release(),
+            channelAnswer: channel(9),
+          ))?.build,
+          9,
+        );
+        expect(
+          asked,
+          contains(
+            '/storage/v1/object/public/downloads_app/com.example.app/'
+            'channels/beta/latest.json',
+          ),
+        );
+        // Production passed the channel: testers never fall behind it.
+        expect(
+          (await checkBeta(
+            latest: _release(build: 10),
+            channelAnswer: channel(9),
+          ))?.build,
+          10,
+        );
+        // Nothing in production yet.
+        expect((await checkBeta(channelAnswer: channel(9)))?.build, 9);
+      });
+
+      test(
+        'a missing or unreadable channel falls back to production',
+        () async {
+          for (final answer in [
+            http.Response(notFound, 400),
+            http.Response('', 500),
+            http.Response('<html></html>', 200),
+            http.Response('{"error":"Bucket not found"}', 400),
+          ]) {
+            final release = await checkBeta(
+              latest: _release(),
+              channelAnswer: answer,
+            );
+            expect(release?.build, 8, reason: answer.body);
+          }
+        },
+      );
+
+      test('a channel release this device cannot install leaves '
+          "production's", () async {
+        sdk = 24;
+        final release = await checkBeta(
+          latest: _release(),
+          channelAnswer: http.Response(
+            ReleaseManifest.fromJson({
+              ..._release(build: 9).toJson(),
+              'minSdk': 26,
+            }).encode(),
+            200,
+          ),
+        );
+        expect(release?.build, 8);
+      });
+
+      test("a forced update of production stays forced on the channel's "
+          'higher build, and the channel has its own', () async {
+        final release = await checkBeta(
+          latest: _release(minSupportedBuild: 8),
+          channelAnswer: channel(9),
+        );
+        expect(release?.build, 9);
+        expect(release?.minSupportedBuild, 8);
+        expect(release?.isRequiredFor(7), isTrue);
+
+        final forced = await checkBeta(
+          latest: _release(),
+          channelAnswer: channel(9, minSupportedBuild: 9),
+        );
+        expect(forced?.minSupportedBuild, 9);
+
+        // A staged rollout above the channel keeps its floor too.
+        final staged = await checkBeta(
+          latest: _release(),
+          channelAnswer: channel(9, minSupportedBuild: 9),
+          candidateAnswer: http.Response(
+            ReleaseManifest.fromJson({
+              ..._release(build: 10).toJson(),
+              'rolloutPercent': 100,
+            }).encode(),
+            200,
+          ),
+        );
+        expect(staged?.build, 10);
+        expect(staged?.isRequiredFor(7), isTrue);
+      });
+
+      test('a forced channel release holds offline, until a check falls '
+          'back to production', () async {
+        Future<ReleaseManifest?> offline() async => (await check(
+          () => throw http.ClientException('offline'),
+          distribution: beta(),
+        )).$1;
+        await checkBeta(
+          latest: _release(),
+          channelAnswer: channel(9, minSupportedBuild: 9),
+        );
+        expect((await offline())?.build, 9);
+
+        // Removed from the testers: the channel is refused.
+        await checkBeta(
+          latest: _release(),
+          channelAnswer: http.Response('{"statusCode":"403"}', 400),
+        );
+        await expectLater(offline(), throwsA(isA<UpdateException>()));
+      });
+    });
+
     test('is null outside Android, without touching the platform', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       final (release, url) = await check(() => http.Response('', 500));

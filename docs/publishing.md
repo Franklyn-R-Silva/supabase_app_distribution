@@ -151,6 +151,7 @@ unknown apps** for the app itself too (see
 | `--mandatory` | Every older build must update: `minSupportedBuild` becomes this build. |
 | `--min-build <n>` | Builds below `n` must update. |
 | `--rollout <percent>` | Only this share of devices (1 to 99) gets the release, until it is promoted (see [Staged rollouts](#staged-rollouts)). |
+| `--channel <name>` | Publish to a release channel, such as `beta`, instead of `latest.json` (see [Channels](#channels)). |
 | `--bucket <name>` | Storage bucket. Wins over `pubspec.yaml`. |
 | `--allow-new-signing-key` | Publish an APK signed with a different key (see below). |
 | `--split-per-abi` | Build and publish one APK per ABI (see below). |
@@ -161,7 +162,8 @@ unknown apps** for the app itself too (see
 and the SQL, as described above. `dart run supabase_app_distribution link
 [--bucket <name>]` prints the install link (see [First install](#first-install)).
 `rollout <percent>`, `promote` and `halt` raise, finish and stop a staged
-rollout (see [Staged rollouts](#staged-rollouts)).
+rollout (see [Staged rollouts](#staged-rollouts)); `promote --from <channel>`
+gives a channel's release to every device (see [Channels](#channels)).
 
 ## Options in pubspec.yaml
 
@@ -430,8 +432,8 @@ dart run supabase_app_distribution prune --keep 3 --yes      # no question, for 
 ```
 
 - It keeps the newest `n` builds by build number, and always the builds
-  `latest.json` and `candidate.json` point at, even when a rollback left them
-  older than those.
+  `latest.json`, `candidate.json` and each channel's `latest.json` point at,
+  even when a rollback left them older than those.
   It reads `latest.json` from the bucket with the publisher's credentials,
   not through the public URL, whose CDN may serve the one before a rollback
   for up to 60 s. Without a readable `latest.json` (deleted or invalid) it
@@ -577,6 +579,45 @@ The SQL of this version adds the table, the view `app_distribution_fleet`
 that `status` reads in one request (devices per build, week and failure,
 also handy in the SQL editor) and the function apps call: run
 `dart run supabase_app_distribution init` again and apply the new migration.
+
+## Channels
+
+A channel gives a build to a group of testers first, then the same APK, with
+the same SHA-256, to every device, without building it again:
+
+```sh
+dart run supabase_app_distribution --channel beta        # build and publish to the beta channel
+dart run supabase_app_distribution promote --from beta   # give that release to every device
+```
+
+- `--channel <name>` publishes as usual: the APK, then its `release.json`, in
+  a new `<semver>/<build>/` folder. Instead of `latest.json`, it then moves
+  `<folder>/channels/<name>/latest.json`, which only the apps set to that
+  channel read (see [Channels](in-app-updates.md#channels)). A name is
+  lowercase letters, digits and `-`, up to 32 characters.
+- All channels share one sequence of build numbers: a publish goes above
+  every build folder, whatever its channel. With `beta` at 43 and production
+  at 42, a tester stays on 43 until production passes it.
+- `promote --from <name>` points `latest.json` at the channel's release. It
+  builds and uploads no APK: it copies the manifest, so devices download the
+  file the testers installed, and check it against the same SHA-256. It
+  refuses a release that is not above `latest.json`, or signed with another
+  key than `latest.json`'s (a new key goes out through a publish with
+  `--allow-new-signing-key`), and reads both pointers again right before
+  writing, as `promote` does. A `candidate.json` it passes is deleted, as a
+  publish does. `--dry-run` only says what it would do.
+- `--mandatory` and `--min-build` on a channel are for its testers only,
+  and stay on the channel's next releases. The app adds production's own, so
+  a tester never skips a required update. `promote --from` keeps the
+  `minSupportedBuild` of `latest.json`: the channel's was for its testers.
+  For the same reason, a channel build's `release.json` carries production's
+  `minSupportedBuild`, which a publish without `latest.json` goes by.
+- `--rollout` does not go with `--channel`: a channel has no staged rollout
+  of its own, not yet. A publish to a channel leaves `latest.json` and
+  `candidate.json` alone.
+- `prune` keeps the build each channel points at.
+- A channel only hides the release from apps that do not follow it: like
+  everything in the public bucket, anyone who knows its name can download it.
 
 ## Rolling back
 
