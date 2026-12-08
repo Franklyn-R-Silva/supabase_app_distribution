@@ -170,9 +170,14 @@ begin
             from pg_policies where schemaname = 'storage' and tablename = 'objects')
          = 'app_distribution: publishers delete:DELETE:authenticated '
            'app_distribution: publishers list:SELECT:authenticated '
+           'app_distribution: publishers only:ALL:authenticated '
            'app_distribution: publishers overwrite:UPDATE:authenticated '
            'app_distribution: publishers upload:INSERT:authenticated',
-         'four policies on storage.objects, for authenticated, no duplicates';
+         'five policies on storage.objects, for authenticated, no duplicates';
+  assert (select string_agg(policyname, ' ') from pg_policies
+           where schemaname = 'storage' and tablename = 'objects' and permissive = 'RESTRICTIVE')
+         = 'app_distribution: publishers only',
+         'one of them restrictive';
   assert (select prosecdef and 'search_path=""' = any (proconfig) from pg_proc
            where oid = 'public.app_distribution_is_publisher()'::regprocedure),
          'app_distribution_is_publisher is security definer with an empty search_path';
@@ -305,6 +310,51 @@ begin
          'latest.json is untouched';
 end
 $$;
+
+-- UPDATE, DELETE and upsert apply the select policies too: while only
+-- publishers see the bucket, a broken update or delete policy goes unnoticed.
+-- So the permissive policies are tested on their own, with the restrictive
+-- one dropped and everything readable, then all of it rolled back.
+\echo '== with everything readable, other users still cannot overwrite or delete'
+begin;
+drop policy "app_distribution: publishers only" on storage.objects;
+create policy "test: signed-in users read" on storage.objects for select to authenticated using (true);
+do $$
+begin
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  assert exists (select from storage.objects where bucket_id = test.bucket()), 'bob sees the bucket';
+  perform test.expect_error(format($q$select test.upsert(%L, 'com.example.app/latest.json')$q$, test.bucket()), '42501');
+  assert test.rows(format($q$update storage.objects set owner_id = 'evil' where bucket_id = %L$q$, test.bucket())) = 0,
+         'bob overwrites nothing';
+  assert test.rows(format('delete from storage.objects where bucket_id = %L', test.bucket())) = 0,
+         'bob deletes nothing';
+  perform test.act_as('postgres');
+end
+$$;
+rollback;
+
+\echo '== a broad policy the project already has does not open the bucket'
+begin;
+create policy "test: signed-in users do anything" on storage.objects for all to authenticated
+  using (true) with check (true);
+do $$
+begin
+  perform test.act_as('authenticated', md5('bob')::uuid);
+  perform test.expect_error(
+    format($q$insert into storage.objects (bucket_id, name) values (%L, 'com.example.app/9.9.9/app-release.apk')$q$, test.bucket()),
+    '42501');
+  perform test.expect_error(format($q$select test.upsert(%L, 'com.example.app/latest.json')$q$, test.bucket()), '42501');
+  assert not exists (select from storage.objects where bucket_id = test.bucket()), 'bob lists nothing';
+  assert test.rows(format($q$update storage.objects set owner_id = 'evil' where bucket_id = %L$q$, test.bucket())) = 0,
+         'bob overwrites nothing';
+  assert test.rows(format('delete from storage.objects where bucket_id = %L', test.bucket())) = 0,
+         'bob deletes nothing';
+  -- Other buckets keep what the broad policy allows.
+  insert into storage.objects (bucket_id, name) values ('avatars', 'bob.png');
+  perform test.act_as('postgres');
+end
+$$;
+rollback;
 
 \echo '== taking over a publisher e-mail address gives nothing; the account is what counts'
 do $$

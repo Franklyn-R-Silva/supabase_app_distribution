@@ -13,7 +13,8 @@ It sets up:
 - the table `app_distribution_publishers`: the user accounts that may
   publish. Apps can neither read nor change it;
 - policies on `storage.objects` that let those users, and only them, list,
-  upload, overwrite and delete objects in that bucket.
+  upload, overwrite and delete objects in that bucket, even where another
+  policy you have would let every signed-in user in.
 
 ## Run the SQL
 
@@ -96,13 +97,35 @@ select u.email, p.created_at
 ## Other policies on storage.objects
 
 Policies add up: a broader policy on `storage.objects` that you already have,
-such as "any signed-in user may upload", also lets other users write to this
-bucket. List them with:
+such as "any signed-in user may upload", would also let other users write to
+this bucket. So the SQL adds a restrictive policy,
+`app_distribution: publishers only`: in this bucket, a signed-in user who is
+not a publisher can do nothing, whatever the other policies allow. Other
+buckets are left alone.
+
+It covers signed-in users, anonymous sign-ins included, not the `anon` role:
+a policy for `anon` or `public` that lets anyone upload, such as
+`with check (true)`, still opens this bucket to requests without a session.
+List your policies with:
 
 ```sql
 select policyname, cmd, roles, qual, with_check
   from pg_policies where schemaname = 'storage' and tablename = 'objects';
 ```
+
+## The Security Advisor warning
+
+The Security Advisor flags `app_distribution_is_publisher` (lint 0029, a
+`SECURITY DEFINER` function signed-in users can call). This is expected:
+leave it. The function takes no argument and only tells the caller whether
+they are a publisher. Do not revoke `EXECUTE` from `authenticated`, the
+advisor's first suggestion: the policies call the function on every Storage
+request of a signed-in user, in every bucket, so all of them would fail with
+"permission denied for function", and so would the publisher's own check.
+Switching it to `SECURITY INVOKER` does not help either: it would need
+`authenticated` to read the publishers table, which the advisor flags in turn
+(lint 0027, when `pg_graphql` is on), and revoking that breaks Storage the
+same way.
 
 ## File size
 

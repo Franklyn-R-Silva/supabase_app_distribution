@@ -85,6 +85,9 @@ grant select, insert, update, delete on table public.app_distribution_publishers
 -- Whether the signed-in user is a publisher. security definer so the policies
 -- can read the list, which the caller cannot; an empty search_path so nothing
 -- the caller creates can stand in for the names it uses.
+-- The Security Advisor flags it (lint 0029): expected. Do not revoke EXECUTE,
+-- its suggested fix: every signed-in Storage request, in every bucket, would
+-- fail with "permission denied for function", as the policies call it.
 create or replace function public.app_distribution_is_publisher()
 returns boolean
 language sql
@@ -125,6 +128,16 @@ drop policy if exists "app_distribution: publishers delete" on storage.objects;
 create policy "app_distribution: publishers delete"
   on storage.objects for delete to authenticated
   using (bucket_id = (select public.app_distribution_bucket()) and (select public.app_distribution_is_publisher()));
+
+-- Policies add up, so a broader one the project already has, such as "any
+-- signed-in user may upload", would open the bucket too. A restrictive policy
+-- must pass as well as one of the others: in this bucket it passes for
+-- publishers only, in any other bucket always.
+drop policy if exists "app_distribution: publishers only" on storage.objects;
+create policy "app_distribution: publishers only"
+  on storage.objects as restrictive for all to authenticated
+  using (bucket_id <> (select public.app_distribution_bucket()) or (select public.app_distribution_is_publisher()))
+  with check (bucket_id <> (select public.app_distribution_bucket()) or (select public.app_distribution_is_publisher()));
 
 -- =============================================================================
 -- Who may call what
