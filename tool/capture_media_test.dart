@@ -308,6 +308,9 @@ class _FakeDistribution implements SupabaseAppDistribution {
   Future<int> installedBuild() async => 11;
 
   @override
+  Future<bool> isDownloaded(ReleaseManifest release) async => false;
+
+  @override
   Future<File> download(
     ReleaseManifest release, {
     void Function(int received, int total)? onProgress,

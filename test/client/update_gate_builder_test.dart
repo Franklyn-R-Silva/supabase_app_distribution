@@ -16,12 +16,16 @@ class _FakeDistribution implements SupabaseAppDistribution {
   Completer<File> downloading = Completer();
   final installing = Completer<void>();
   void Function(int received, int total)? onProgress;
+  bool downloaded = false;
 
   @override
   Future<ReleaseManifest?> checkForUpdate() async => release;
 
   @override
   Future<int> installedBuild() async => 7;
+
+  @override
+  Future<bool> isDownloaded(ReleaseManifest release) async => downloaded;
 
   @override
   Future<File> download(
@@ -112,6 +116,18 @@ void main() {
     await tester.pump();
     expect(find.text('banner idle'), findsOneWidget);
     expect(_shown!.later, isNotNull);
+  });
+
+  testWidgets('a custom banner knows the APK is already downloaded', (
+    tester,
+  ) async {
+    final fake = _FakeDistribution(_release())..downloaded = true;
+    await _pump(tester, fake);
+    expect(_shown!.downloaded, isTrue);
+
+    _shown!.update();
+    await tester.pump();
+    expect(find.text('banner installing'), findsOneWidget);
   });
 
   testWidgets('a custom banner gets the failure and tries again', (

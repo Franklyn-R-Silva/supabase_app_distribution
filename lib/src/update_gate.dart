@@ -16,9 +16,11 @@ class UpdateTexts {
   /// Creates the texts.
   const UpdateTexts({
     this.available = _available,
+    this.ready = _ready,
     this.requiredTitle = 'Update required',
     this.requiredBody = _requiredBody,
     this.update = 'Update',
+    this.install = 'Install',
     this.later = 'Not now',
     this.downloading = _downloading,
     this.installing = 'Installing the update…',
@@ -35,6 +37,10 @@ class UpdateTexts {
   /// Banner title of an optional update.
   final String Function(ReleaseManifest release) available;
 
+  /// Banner title of an optional update already downloaded
+  /// ([UpdateState.downloaded]).
+  final String Function(ReleaseManifest release) ready;
+
   /// Title of the blocking screen.
   final String requiredTitle;
 
@@ -43,6 +49,9 @@ class UpdateTexts {
 
   /// Button that downloads and installs.
   final String update;
+
+  /// [update] when the APK is already downloaded ([UpdateState.downloaded]).
+  final String install;
 
   /// Button that hides the banner until a newer release or the next start.
   final String later;
@@ -90,6 +99,9 @@ class UpdateTexts {
 
   static String _available(ReleaseManifest r) =>
       'Version ${r.semver} is available${_size(r)}';
+
+  static String _ready(ReleaseManifest r) =>
+      'Version ${r.semver} is ready to install';
 
   static String _requiredBody(ReleaseManifest r) =>
       'Version ${r.semver}${_size(r)} must be installed to keep using the app.';
@@ -216,6 +228,7 @@ final class UpdateState {
     this.percent,
     this.error,
     this.later,
+    this.downloaded = false,
   });
 
   /// The release offered: version, size and notes.
@@ -240,12 +253,17 @@ final class UpdateState {
   /// Hides the banner until a newer build or the next start; `null` for a
   /// required update and while downloading or installing.
   final VoidCallback? later;
+
+  /// Whether the APK of [release] is already downloaded, for example by a
+  /// background job: [update] then installs it without downloading it again.
+  final bool downloaded;
 }
 
 class _UpdateGateState extends State<UpdateGate> {
   late final AppLifecycleListener _lifecycle;
   ReleaseManifest? _release;
   bool _required = false;
+  bool _downloaded = false;
   int? _dismissedBuild;
   UpdateStep _step = UpdateStep.idle;
   int? _percent;
@@ -281,10 +299,18 @@ class _UpdateGateState extends State<UpdateGate> {
       final release = await d.checkForUpdate();
       final required =
           release != null && release.isRequiredFor(await d.installedBuild());
+      var downloaded = false;
+      // Only a label: a fake or mock without it must not hide the update.
+      try {
+        downloaded = release != null && await d.isDownloaded(release);
+      } on Object {
+        downloaded = false;
+      }
       if (mounted) {
         setState(() {
           _release = release;
           _required = required;
+          _downloaded = downloaded;
           _step = UpdateStep.idle;
         });
       }
@@ -310,7 +336,8 @@ class _UpdateGateState extends State<UpdateGate> {
     }
     _busy = true;
     setState(() {
-      _step = UpdateStep.downloading;
+      // download() then only verifies the APK it already has.
+      _step = _downloaded ? UpdateStep.installing : UpdateStep.downloading;
       _percent = null;
     });
     try {
@@ -336,8 +363,15 @@ class _UpdateGateState extends State<UpdateGate> {
   void _onProgress(int received, int total) {
     final percent = total > 0 ? (received * 100 ~/ total).clamp(0, 100) : null;
     // Chunks arrive hundreds of times a second: repaint once per percent.
-    if (percent == _percent || !mounted) return;
-    setState(() => _percent = percent);
+    if ((percent == _percent && _step == UpdateStep.downloading) || !mounted) {
+      return;
+    }
+    // Progress means a real download, even when the APK looked ready.
+    setState(() {
+      _step = UpdateStep.downloading;
+      _downloaded = false;
+      _percent = percent;
+    });
   }
 
   @override
@@ -437,5 +471,6 @@ class _UpdateGateState extends State<UpdateGate> {
     // A required update has no "later": that is what required means. Nor does
     // a running one: install() would still run after the banner is gone.
     later: _required || _inProgress ? null : _later,
+    downloaded: _downloaded,
   );
 }
