@@ -359,7 +359,8 @@ without them tells no one why to install it.
 `--min-build <n>` sets it to `n`. Apps below it must update before they can be
 used. The published value is never lowered by a later publish, so a forced
 update survives the optional releases that follow it. To lower it on purpose,
-edit `latest.json` in Supabase Studio.
+edit `latest.json` in Supabase Studio, minding its cache (see
+[Freeing space](#freeing-space)).
 
 ## In CI
 
@@ -426,6 +427,20 @@ dart run supabase_app_distribution prune --keep 3 --yes      # no question, for 
   same reason, the prune `prune_keep` runs after a publish always keeps the
   build `latest.json` named before it, even below a partial or rolled-back
   build.
+- A `latest.json` edited by hand in Supabase Studio (a rollback, a lowered
+  floor) gets Studio's cache of one hour, not the publisher's 60 s, so the
+  CDN may send devices to the build it named before for that long. Wait an
+  hour before pruning, or upload the edited file with a short cache:
+
+  ```sh
+  curl -X POST "$SUPABASE_URL/storage/v1/object/downloads_app/com.example.app/latest.json" \
+    -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+    -H "x-upsert: true" -H "cache-control: max-age=60" \
+    -H "content-type: application/json" --data-binary @latest.json
+  ```
+
+  With a legacy `service_role` key, also pass
+  `-H "authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY"`.
 - It needs the credentials of a publish, even with `--dry-run`: only
   publishers may list the bucket. Without a terminal to ask (CI) it needs
   `--yes`.

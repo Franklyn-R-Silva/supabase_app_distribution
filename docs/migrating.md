@@ -47,9 +47,10 @@ A device that installs the bridge runs the new updater from its next start.
 
   With or without colons, any case: it is the same fingerprint.
 - **Find the highest build number the old script published.** The new
-  publisher only knows what it published itself, so `+N` in `pubspec.yaml`
-  must already be above that number. Android refuses an update whose build
-  is not higher.
+  publisher goes above `latest.json` and every `<semver>/<build>/` folder of
+  its own folder, but not above builds the old script kept elsewhere or under
+  other names, so `+N` in `pubspec.yaml` must already be above that number.
+  Android refuses an update whose build is not higher.
 
 ## Choose the bucket and folder
 

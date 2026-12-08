@@ -172,6 +172,7 @@ supabase_app_distribution:
 | `build_command` | `flutter build apk --release` | Replaces the whole build: flavors, `fvm`, `make apk`, dart-defines. |
 | `apk_path` | `build/app/outputs/flutter-apk/app-release.apk` | Where `build_command` leaves the APK. |
 | `signing_sha256` | Off | Pins the signing certificate from the first publish on. The key of the published release is always checked too. |
+| `split_per_abi` | `false` | Builds and publishes one APK per ABI, as `--split-per-abi`; see [One APK per ABI](docs/publishing.md#one-apk-per-abi). |
 | `prune_keep` | Off | After every publish, deletes all but the newest `n` builds; see [Freeing space](docs/publishing.md#freeing-space). |
 
 The app must read the same place. Without arguments it uses `downloads_app`
@@ -206,7 +207,8 @@ A later release never lowers it: the publisher writes the higher of the
 requested floor and the published one. So a critical fix stays forced when
 you publish an optional release the next day, for every device that has not
 installed it yet. To lower it on purpose, edit `latest.json` in Supabase
-Studio.
+Studio, and upload it with `cache-control: max-age=60` or wait an hour before
+pruning: see [Freeing space](docs/publishing.md#freeing-space).
 
 ## The manifest
 
