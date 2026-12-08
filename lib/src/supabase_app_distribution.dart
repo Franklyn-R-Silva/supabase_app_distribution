@@ -116,7 +116,9 @@ class SupabaseAppDistribution {
       release = await _latest(info);
     } on UpdateException {
       final last = await _read(saved);
-      if (last != null && last.isRequiredFor(installed)) return last;
+      if (last != null && last.isRequiredFor(installed)) {
+        return _forDevice(last, info);
+      }
       rethrow;
     }
     if (release == null) return null;
@@ -125,7 +127,8 @@ class SupabaseAppDistribution {
     // minSupportedBuild, so this never loosens a forced update.
     final text = release.encode();
     await _quietly(() => saved.writeAsString(text));
-    if (release.build > installed) return release;
+    // The device's own APK, so the size shown is the one it downloads.
+    if (release.build > installed) return _forDevice(release, info);
     // Up to date: the APK of the update just installed, and any download cut
     // short, are dead weight.
     final apk = _apk(info);
@@ -213,6 +216,9 @@ class SupabaseAppDistribution {
 
   /// Downloads the APK of [release], checking its size and SHA-256.
   ///
+  /// Of a release published per ABI, takes the APK of the first ABI the
+  /// device supports that was published, else the top-level one.
+  ///
   /// [onProgress] gets the bytes received and the total (`0` when unknown).
   /// An APK already downloaded and intact is returned without downloading
   /// it again, and a download cut short resumes where it stopped when the
@@ -228,6 +234,14 @@ class SupabaseAppDistribution {
     ReleaseManifest release, {
     void Function(int received, int total)? onProgress,
   }) async {
+    release = _forDevice(release, await _info);
+    final abis = (await _info)['supportedAbis'] as List<Object?>? ?? const [];
+    // Before downloading: the top-level APK would not install either.
+    if (release.apks.isNotEmpty &&
+        abis.isNotEmpty &&
+        !abis.any(release.apks.containsKey)) {
+      throw const UpdateException(UpdateFailure.installFailed, _noAbi);
+    }
     // It names the part file, so it has to be a plain digest.
     if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(release.sha256)) {
       throw UpdateException(
@@ -436,6 +450,30 @@ class SupabaseAppDistribution {
     return part.rename(apk.path);
   }
 
+  static const _noAbi =
+      "This update was not built for this device's processor. Ask for a "
+      'version that supports it.';
+
+  // Android lists the device's ABIs in its order of preference: a 64-bit-only
+  // phone never lists armeabi-v7a, so it never gets an APK it cannot run.
+  static ReleaseManifest _forDevice(
+    ReleaseManifest release,
+    Map<String, Object?> info,
+  ) {
+    for (final abi in info['supportedAbis'] as List<Object?>? ?? const []) {
+      final apk = release.apks[abi];
+      if (apk != null) {
+        return ReleaseManifest.fromJson({
+          ...release.toJson(),
+          'url': apk.url,
+          'sha256': apk.sha256,
+          'sizeBytes': apk.sizeBytes,
+        });
+      }
+    }
+    return release;
+  }
+
   static Future<bool> _matches(File file, ReleaseManifest release) async {
     if (!await file.exists()) return false;
     // Size first: free, and it catches a truncated file without hashing it.
@@ -485,6 +523,10 @@ class SupabaseAppDistribution {
           'installed app. Uninstall the app and install the new version by '
           'hand; updates work again after that.',
         );
+      }
+      // An APK for another processor: the release has no APK for this device.
+      if (text.contains('NO_MATCHING_ABIS')) {
+        throw const UpdateException(UpdateFailure.installFailed, _noAbi);
       }
       if (text.contains('INSUFFICIENT_STORAGE')) {
         throw const UpdateException(

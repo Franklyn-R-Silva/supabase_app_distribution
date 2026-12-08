@@ -244,11 +244,13 @@ supabase_app_distribution:
   bucket: releases
   build_command: make apk
   apk_path: out/app.apk
+  split_per_abi: true
 '''),
         {
           'bucket': 'releases',
           'build_command': 'make apk',
           'apk_path': 'out/app.apk',
+          'split_per_abi': 'true',
         },
       );
       expect(
@@ -274,6 +276,12 @@ supabase_app_distribution:
       );
       expect(
         () => readPubspecOptions('supabase_app_distribution: [a]\n'),
+        throwsA(isA<PublishException>()),
+      );
+      expect(
+        () => readPubspecOptions(
+          'supabase_app_distribution:\n  split_per_abi: "yes"\n',
+        ),
         throwsA(isA<PublishException>()),
       );
     });

@@ -185,6 +185,9 @@ const keyB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const folder = 'com.example.shop';
 const apkType = 'application/vnd.android.package-archive';
 
+String abiApk(String abi) =>
+    defaultApkPath.replaceFirst('app-release', 'app-$abi-release');
+
 void main() {
   late FakeSupabase fake;
   late Directory app;
@@ -229,6 +232,11 @@ void main() {
     String package = folder,
     bool aapt2 = true,
     String? answer,
+    // With --split-per-abi: the ABIs the build writes, and what differs per
+    // APK file name.
+    List<String> abis = const [],
+    Map<String, int> versionCodes = const {},
+    Map<String, String> certs = const {},
   }) => Publisher(
     root: app.path,
     environment:
@@ -243,18 +251,24 @@ void main() {
     err: err,
     runCommand: (commandLine) async {
       builds.add(commandLine);
-      File('${app.path}/$apkPath')
-        ..createSync(recursive: true)
-        ..writeAsBytesSync(List.filled(apkBytes, 7));
+      final paths = abis.isEmpty ? [apkPath] : abis.map(abiApk);
+      for (final (i, path) in paths.indexed) {
+        File('${app.path}/$path')
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(List.filled(apkBytes + i, 7));
+      }
       return 0;
     },
-    signingCert: (_) async => cert,
+    signingCert: (apk) async => certs[apk.uri.pathSegments.last] ?? cert,
     // By default the APK carries the version pubspec.yaml has when it is read,
     // as a real build does.
-    apkBadging: (_) async => aapt2
+    apkBadging: (apk) async => aapt2
         ? (
             package: package,
-            versionCode: versionCode ?? readPubspecVersion(pubspec('')).build!,
+            versionCode:
+                versionCodes[apk.uri.pathSegments.last] ??
+                versionCode ??
+                readPubspecVersion(pubspec('')).build!,
           )
         : throw const BuildToolUnavailable('aapt2 not found.'),
     readLine: () => answer,
@@ -303,6 +317,104 @@ void main() {
       lessThan(fake.log.indexOf('POST /storage/v1/object/$base/latest.json')),
     );
     expect(pubspec(''), 'name: shop\nversion: 1.0.0+3\n');
+  });
+
+  test(
+    'split_per_abi publishes one APK per ABI, arm64-v8a also on top',
+    () async {
+      pubspec('''
+name: shop
+version: 1.0.0+3
+supabase_app_distribution:
+  split_per_abi: true
+''');
+      const abis = ['arm64-v8a', 'armeabi-v7a', 'x86_64'];
+      expect(await run(['--notes', 'x'], abis: abis), 0, reason: '$err');
+
+      expect(builds, [
+        'flutter build apk --release --split-per-abi '
+            '-Pforce-version-code-ignoring-abi=true',
+      ]);
+      const base = 'downloads_app/$folder/1.0.0/3';
+      final latest = fake.manifest('downloads_app/$folder/latest.json');
+      for (final (i, abi) in abis.indexed) {
+        final bytes = List.filled(1000 + i, 7);
+        expect(fake.objects['$base/app-$abi-release.apk'], bytes);
+        expect(latest.apks[abi], (
+          url:
+              '${fake.url}/storage/v1/object/public/$base/app-$abi-release.apk',
+          sha256: '${sha256.convert(bytes)}',
+          sizeBytes: bytes.length,
+        ));
+      }
+      expect(latest.apks.keys, abis);
+      // What apps without per-ABI support download.
+      expect((
+        url: latest.url,
+        sha256: latest.sha256,
+        sizeBytes: latest.sizeBytes,
+      ), latest.apks['arm64-v8a']);
+      expect(fake.log.where((l) => l.startsWith('POST /storage/v1/object/')), [
+        for (final abi in abis)
+          'POST /storage/v1/object/$base/app-$abi-release.apk',
+        'POST /storage/v1/object/$base/release.json',
+        'POST /storage/v1/object/downloads_app/$folder/latest.json',
+      ]);
+    },
+  );
+
+  test('--split-per-abi refuses a versionCode that differs, another key, or '
+      'no arm64-v8a', () async {
+    pubspec();
+    const both = ['arm64-v8a', 'armeabi-v7a'];
+    Future<int> split({
+      List<String> abis = both,
+      Map<String, int> versionCodes = const {},
+      Map<String, String> certs = const {},
+      List<String> extra = const [],
+    }) => run(
+      ['--split-per-abi', '--notes', 'x', ...extra],
+      abis: abis,
+      versionCodes: versionCodes,
+      certs: certs,
+    );
+
+    // Built without -Pforce-version-code-ignoring-abi=true.
+    expect(await split(versionCodes: {'app-armeabi-v7a-release.apk': 1003}), 1);
+    expect(
+      err.toString(),
+      allOf(
+        contains('versionCode 1003'),
+        contains('-Pforce-version-code-ignoring-abi=true'),
+      ),
+    );
+    expect(await split(certs: {'app-armeabi-v7a-release.apk': keyB}), 1);
+    expect(err.toString(), contains('signed with different keys'));
+    expect(await split(extra: ['--apk', 'some.apk']), 1);
+    pubspec('''
+name: shop
+version: 1.0.0+3
+supabase_app_distribution:
+  apk_path: out/app.apk
+''');
+    expect(await split(), 1);
+    expect(
+      RegExp('--apk and apk_path name one APK').allMatches('$err'),
+      hasLength(2),
+    );
+    pubspec();
+    expect(fake.objects, isEmpty);
+
+    // The earlier runs' arm64-v8a APK is cleared before the build.
+    expect(await split(abis: ['armeabi-v7a']), 1);
+    expect(err.toString(), contains('No APK at ${abiApk('arm64-v8a')}'));
+
+    // An ABI left out of the build is left out of the release, even when an
+    // older build left its APK, with the same versionCode, behind.
+    File('${app.path}/${abiApk('x86_64')}').writeAsBytesSync([1]);
+    expect(await split(), 0, reason: '$err');
+    expect(fake.objects.keys.where((k) => k.contains('x86_64')), isEmpty);
+    expect(fake.manifest('downloads_app/$folder/latest.json').apks.keys, both);
   });
 
   test('raises the build above the published one and keeps the signing pin '
@@ -716,6 +828,38 @@ supabase_app_distribution:
       ]);
     });
 
+    test('also keeps the build folders of the per-ABI APKs', () async {
+      pubspec();
+      for (var b = 8; b <= 12; b++) {
+        addBuild('1.0.0', b);
+      }
+      String apk(int build, String abi) =>
+          '${fake.url}/storage/v1/object/public/$base/1.0.0/$build/'
+          'app-$abi-release.apk';
+      // A hand edit that sent the 32-bit APK back to build 9.
+      publish(
+        ReleaseManifest(
+          semver: '1.0.0',
+          build: 12,
+          url: apk(12, 'arm64-v8a'),
+          sha256: 's',
+          apks: {
+            'arm64-v8a': (url: apk(12, 'arm64-v8a'), sha256: 's', sizeBytes: 1),
+            'armeabi-v7a': (
+              url: apk(9, 'armeabi-v7a'),
+              sha256: 's',
+              sizeBytes: 1,
+            ),
+          },
+        ),
+      );
+      expect(await run(['prune', '--keep', '2', '--yes']), 0, reason: '$err');
+      expect(fake.deletes, [
+        ['$folder/1.0.0/10/app-release.apk', '$folder/1.0.0/10/release.json'],
+        ['$folder/1.0.0/8/app-release.apk', '$folder/1.0.0/8/release.json'],
+      ]);
+    });
+
     test('an incomplete delete fails prune, and only warns after a '
         'publish', () async {
       pubspec();
@@ -798,6 +942,32 @@ supabase_app_distribution:
     expect(fake.log.toSet(), {
       'GET /storage/v1/object/public/downloads_app/$folder/latest.json',
     });
+
+    // Split per ABI: arm64-v8a on top, then the others.
+    const arm64 = 'https://cdn.example.com/app-arm64-v8a-release.apk';
+    const arm32 = 'https://cdn.example.com/app-armeabi-v7a-release.apk';
+    publish(
+      const ReleaseManifest(
+        semver: '1.2.0',
+        build: 10,
+        url: arm64,
+        sha256: keyA,
+        sizeBytes: 3 * 1024 * 1024,
+        apks: {
+          'arm64-v8a': (url: arm64, sha256: keyA, sizeBytes: 3 * 1024 * 1024),
+          'armeabi-v7a': (url: arm32, sha256: keyA, sizeBytes: 2 * 1024 * 1024),
+        },
+      ),
+    );
+    expect(await run(['link'], env: env), 0, reason: '$err');
+    expect(
+      out.toString(),
+      contains(
+        'link     $arm64\n'
+        '         armeabi-v7a: $arm32 (2.0 MB)\n'
+        'The link is to this build',
+      ),
+    );
   });
 
   group('init', () {

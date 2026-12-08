@@ -29,6 +29,30 @@ ReleaseManifest _release({
   minSupportedBuild: minSupportedBuild,
 );
 
+const _arm32Url = 'https://cdn.example.com/app-armeabi-v7a-release.apk';
+final _arm32 = List<int>.filled(300, 3);
+
+// Published with --split-per-abi: arm64-v8a is also the top-level APK.
+final _split = ReleaseManifest(
+  semver: '1.1.0',
+  build: 8,
+  url: _apkUrl,
+  sha256: '${sha256.convert(_apkBytes)}',
+  sizeBytes: _apkBytes.length,
+  apks: {
+    'arm64-v8a': (
+      url: _apkUrl,
+      sha256: '${sha256.convert(_apkBytes)}',
+      sizeBytes: _apkBytes.length,
+    ),
+    'armeabi-v7a': (
+      url: _arm32Url,
+      sha256: '${sha256.convert(_arm32)}',
+      sizeBytes: _arm32.length,
+    ),
+  },
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   // Its own client never runs: the manifest and the APK go through package:http.
@@ -40,11 +64,13 @@ void main() {
   late Directory cache;
   late List<MethodCall> calls;
   Object? Function(MethodCall call)? onInstall;
+  List<String>? supportedAbis;
 
   setUp(() {
     cache = Directory.systemTemp.createTempSync('sad_test');
     calls = [];
     onInstall = null;
+    supportedAbis = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
           calls.add(call);
@@ -53,6 +79,7 @@ void main() {
               'packageName': 'com.example.app',
               'build': 7,
               'cacheDir': cache.path,
+              'supportedAbis': supportedAbis,
             },
             'install' => onInstall?.call(call),
             'canRequestInstalls' || 'openInstallSettings' => true,
@@ -109,6 +136,15 @@ void main() {
         'https://abc.supabase.co/storage/v1/object/public/'
         'releases/acme-staging/latest.json',
       );
+    });
+
+    test('gives the APK of the device ABI, so its size is shown', () async {
+      supportedAbis = ['armeabi-v7a', 'armeabi'];
+      final (release, _) = await check(
+        () => http.Response(_split.encode(), 200),
+      );
+      expect(release?.url, _arm32Url);
+      expect(release?.sizeBytes, _arm32.length);
     });
 
     test('is null when the published build is not newer', () async {
@@ -303,6 +339,42 @@ void main() {
       expect(cache.listSync(), isEmpty);
     });
 
+    test('takes the APK of the first ABI the device supports, else the '
+        'top-level one', () async {
+      Future<String> downloadedOn(List<String>? abis) async {
+        supportedAbis = abis;
+        Uri? asked;
+        final apk = await http.runWithClient(
+          () => SupabaseAppDistribution(supabase).download(_split),
+          () => MockClient((request) async {
+            asked = request.url;
+            return http.Response.bytes(
+              request.url.toString() == _arm32Url ? _arm32 : _apkBytes,
+              200,
+            );
+          }),
+        );
+        await apk.delete(); // Downloaded again by the next device.
+        return '$asked';
+      }
+
+      // A 32-bit-only device.
+      expect(await downloadedOn(['armeabi-v7a', 'armeabi']), _arm32Url);
+      // A 64-bit one prefers its 64-bit APK.
+      expect(
+        await downloadedOn(['arm64-v8a', 'armeabi-v7a', 'armeabi']),
+        _apkUrl,
+      );
+      // No APK for the device: refused before downloading anything.
+      await expectLater(
+        downloadedOn(['x86']),
+        fails(UpdateFailure.installFailed),
+      );
+      expect(cache.listSync(), isEmpty);
+      // A plugin that reports no ABI gets the top-level APK.
+      expect(await downloadedOn(null), _apkUrl);
+    });
+
     test('tells a missing APK (4xx) from a server error (5xx)', () async {
       await expectLater(
         download(_release(), () => http.Response('', 400)),
@@ -404,6 +476,29 @@ void main() {
         expect(ranges, [null, 'bytes=600-']);
         expect(apk.readAsBytesSync(), _apkBytes);
         expect(progress, [70, 80, 90, 100]);
+        expect(files(), ['supabase_app_distribution.apk']);
+      });
+
+      test('resumes the APK of the device ABI from its own part', () async {
+        supportedAbis = ['armeabi-v7a', 'armeabi'];
+        File(
+          '${cache.path}/supabase_app_distribution.apk.'
+          '${sha256.convert(_arm32)}.part',
+        ).writeAsBytesSync(_arm32.sublist(0, 120));
+        final asked = <String>[];
+        final apk = await http.runWithClient(
+          () => SupabaseAppDistribution(supabase).download(_split),
+          () => MockClient((request) async {
+            asked.add('${request.url} ${request.headers['range']}');
+            return http.Response.bytes(
+              _arm32.sublist(120),
+              206,
+              headers: {'content-range': 'bytes 120-299/300'},
+            );
+          }),
+        );
+        expect(asked, ['$_arm32Url bytes=120-']);
+        expect(apk.readAsBytesSync(), _arm32);
         expect(files(), ['supabase_app_distribution.apk']);
       });
 
@@ -528,6 +623,20 @@ void main() {
             (e) => e.failure,
             'failure',
             UpdateFailure.signatureMismatch,
+          ),
+        ),
+      );
+      onInstall = (_) => throw PlatformException(
+        code: 'STATUS_7',
+        message: 'INSTALL_FAILED_NO_MATCHING_ABIS: Failed to extract native',
+      );
+      await expectLater(
+        distribution.install(File('/a.apk')),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains("device's processor"),
           ),
         ),
       );

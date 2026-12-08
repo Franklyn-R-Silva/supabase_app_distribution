@@ -69,7 +69,8 @@ In this order, and each step stops the publish when it fails:
    published, and, when the folder is the default, its package must be the
    `applicationId`. Then checks its signing key (see below).
 6. Uploads `<folder>/<semver>/<build>/app-release.apk` (in 6 MB resumable
-   chunks above 6 MB) and reads it back through its public URL to confirm the
+   chunks above 6 MB), or one `app-<abi>-release.apk` per ABI with
+   `--split-per-abi`, and reads it back through its public URL to confirm the
    size. Each build gets its own folder, so a published APK is never
    overwritten.
 7. Uploads `<folder>/<semver>/<build>/release.json`, then
@@ -88,7 +89,10 @@ dart run supabase_app_distribution link
 It reads `latest.json` and prints the version, the size and the link of the
 published APK. It needs only `SUPABASE_URL`, and fails when nothing is
 published yet. The link is to that build, not to "the latest": once
-installed, the app updates itself.
+installed, the app updates itself. Of a release published with
+`--split-per-abi`, it links the `arm64-v8a` APK, which most phones run, and
+lists the other ABIs' links below it: a 32-bit-only device needs
+`armeabi-v7a`.
 
 Send the link to the device (chat, e-mail), or show it as a QR code with any
 QR tool, such as `qrencode -t ANSIUTF8 '<link>'`. On the device:
@@ -125,6 +129,7 @@ unknown apps** for the app itself too (see
 | `--min-build <n>` | Builds below `n` must update. |
 | `--bucket <name>` | Storage bucket. Wins over `pubspec.yaml`. |
 | `--allow-new-signing-key` | Publish an APK signed with a different key (see below). |
+| `--split-per-abi` | Build and publish one APK per ABI (see below). |
 | `-h`, `--help` | Usage. |
 
 `dart run supabase_app_distribution init [--bucket <name>]` sets up the bucket
@@ -161,6 +166,52 @@ supabase_app_distribution:
   colons). Not a secret: every APK carries it.
 - **`prune_keep`**: prunes old builds after every publish (see
   [Freeing space](#freeing-space)).
+
+## One APK per ABI
+
+A release APK carries the native code of three ABIs (`arm64-v8a`,
+`armeabi-v7a`, `x86_64`), and a device runs only one of them.
+`--split-per-abi`, or `split_per_abi: true` in `pubspec.yaml`, builds with
+
+```sh
+flutter build apk --release --split-per-abi -Pforce-version-code-ignoring-abi=true
+```
+
+and publishes each `app-<abi>-release.apk` into the build's folder. Each device
+then downloads only its own, much smaller APK. It is also the way past the
+Supabase Free plan's limit of **50 MB per file**, which cannot be raised on
+Free: a universal APK passes it quickly once the app has a few native
+libraries, and from then on the upload fails.
+
+Every APK gets the checks a single APK gets (versionCode, package, signing
+key), and all must be signed with the same key. The manifest lists them under
+`apks`; its top-level `url`, `sha256` and `sizeBytes` are the `arm64-v8a`
+APK's, so apps on 0.1.x keep updating. A build may leave out ABIs
+(`--target-platform`), but not `arm64-v8a`.
+
+**The versionCode flag.** Without `-Pforce-version-code-ignoring-abi=true`,
+Flutter adds 1000 × the ABI code (`armeabi-v7a` 1, `arm64-v8a` 2, `x86_64` 4)
+to each versionCode so that Google Play accepts the variants: build 42 becomes
+2042 for `arm64-v8a`. The app compares its versionCode with `build`, so the
+publisher refuses such APKs. A `build_command` has to pass the flag itself:
+
+```yaml
+supabase_app_distribution:
+  split_per_abi: true
+  build_command: fvm flutter build apk --release --split-per-abi -Pforce-version-code-ignoring-abi=true
+```
+
+The APKs are read where Flutter writes them,
+`build/app/outputs/flutter-apk/app-<abi>-release.apk`, after deleting the ones
+an earlier build left there. `apk_path` and `--apk` name a single APK and are
+refused with it, and a flavor's split build (`app-<abi>-<flavor>-release.apk`)
+is not found yet.
+
+**Before you turn it on**, update the fleet to a version of this package with
+per-ABI support. Apps on 0.1.x ignore `apks` and download the `arm64-v8a` APK,
+which most phones run but a 32-bit-only (`armeabi-v7a`) device cannot install.
+With `--mandatory`, such a device stays on the blocking screen until a release
+is published without `--split-per-abi`.
 
 ## Versions
 
@@ -281,8 +332,11 @@ moves. If it fails, the release is out anyway, so the publish only warns.
 
 Android refuses to install a lower `versionCode` over a higher one. Pointing
 `latest.json` back at an older release therefore only stops devices that have
-not updated yet; the ones that did keep the newer build. To undo a bad release
-for everyone, publish the fix (or the old code) as a new, higher build.
+not updated yet; the ones that did keep the newer build. To do it, copy the
+older build's whole `release.json` over `latest.json`: editing only the
+top-level fields would leave apps reading `apks` on the newer build. To undo a
+bad release for everyone, publish the fix (or the old code) as a new, higher
+build.
 
 ## When something fails
 
@@ -290,7 +344,8 @@ for everyone, publish the fix (or the old code) as a new, higher build.
   storage API's `FILE_SIZE_LIMIT`, or `client_max_body_size` of a proxy in
   front of it. The error shows who answered (HTML is the proxy, JSON is the
   storage API). APKs above 6 MB are uploaded in chunks, so only the bucket's
-  limit applies to their total size.
+  limit applies to their total size. On the Free plan, see
+  [One APK per ABI](#one-apk-per-abi).
 - **HTTP 401/403**: the publisher is not in `app_distribution_publishers`, the
   migration is not applied, or the secret key belongs to another project.
 - **Login refused because of the API key** ("Legacy API keys are disabled",

@@ -89,6 +89,8 @@ class SupabaseAppDistributionPlugin :
             "packageName" to context.packageName,
             "build" to build,
             "cacheDir" to context.cacheDir.path,
+            // In the device's order of preference; the codec takes a List, not an array.
+            "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
         )
     }
 

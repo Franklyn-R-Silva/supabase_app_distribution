@@ -6,6 +6,7 @@ import 'dart:convert';
 /// downloads_app/<folder>/latest.json                       <- the pointer apps read
 /// downloads_app/<folder>/<semver>/<build>/release.json     <- history, same content
 /// downloads_app/<folder>/<semver>/<build>/app-release.apk
+/// downloads_app/<folder>/<semver>/<build>/app-<abi>-release.apk <- --split-per-abi
 /// ```
 ///
 /// One folder per build, never overwritten: a new build of the same semver
@@ -27,9 +28,9 @@ abstract final class StorageLayout {
   static String release(String folder, String semver, int build) =>
       '$folder/$semver/$build/release.json';
 
-  /// The APK of one build.
-  static String apk(String folder, String semver, int build) =>
-      '$folder/$semver/$build/app-release.apk';
+  /// The APK of one build; with [abi], its APK for that ABI only.
+  static String apk(String folder, String semver, int build, {String? abi}) =>
+      '$folder/$semver/$build/app-${abi == null ? '' : '$abi-'}release.apk';
 }
 
 /// The manifest the publisher writes and the app reads.
@@ -49,6 +50,7 @@ class ReleaseManifest {
     this.notes = '',
     this.minSupportedBuild,
     this.signingCertSha256,
+    this.apks = const {},
   });
 
   // The fields without which the manifest is useless.
@@ -90,6 +92,19 @@ class ReleaseManifest {
       // Absent means optional: only a release someone marked blocks the app.
       minSupportedBuild: _int(json['minSupportedBuild']),
       signingCertSha256: _text(json['signingCertSha256'])?.toLowerCase(),
+      apks: {
+        if (json['apks'] case final Map<String, Object?> apks)
+          for (final MapEntry(:key, :value) in apks.entries)
+            // An entry without url or sha256 is dropped, not fatal: the device
+            // then takes the top-level APK instead of no update at all.
+            if (value case final Map<String, Object?> apk
+                when _text(apk['url']) != null && _text(apk['sha256']) != null)
+              key: (
+                url: _text(apk['url'])!,
+                sha256: _text(apk['sha256'])!.toLowerCase(),
+                sizeBytes: _int(apk['sizeBytes']) ?? 0,
+              ),
+      },
     );
   }
 
@@ -132,6 +147,12 @@ class ReleaseManifest {
   /// APK signed with another key (Android would refuse to install it).
   final String? signingCertSha256;
 
+  /// The APK of each ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) when the
+  /// release was published with `--split-per-abi`, else empty. [url],
+  /// [sha256] and [sizeBytes] are then the `arm64-v8a` one, which apps older
+  /// than this field download.
+  final Map<String, ({String url, String sha256, int sizeBytes})> apks;
+
   /// `semver+build`, as in pubspec.yaml.
   String get version => '$semver+$build';
 
@@ -153,6 +174,15 @@ class ReleaseManifest {
     'notes': notes,
     'minSupportedBuild': minSupportedBuild,
     'signingCertSha256': signingCertSha256,
+    if (apks.isNotEmpty)
+      'apks': {
+        for (final MapEntry(:key, :value) in apks.entries)
+          key: {
+            'url': value.url,
+            'sha256': value.sha256,
+            'sizeBytes': value.sizeBytes,
+          },
+      },
   };
 
   /// The file content: indented JSON ending in a newline.

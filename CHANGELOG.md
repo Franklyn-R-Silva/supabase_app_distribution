@@ -7,6 +7,7 @@
 - `dart run supabase_app_distribution link` prints the version, size and public link of the published APK, for a device's first install; docs/publishing.md has a "First install" section, "Install unknown apps" included (#63).
 - The publisher reports a missing, misspelled or private bucket as such instead of as "nothing published yet", so a publish to the wrong bucket stops before the build (#63).
 - `download()` resumes a download cut short where it stopped (HTTP `Range`), never continuing the part of another release, and two calls at the same time, such as the UI and a background isolate, share one download instead of overwriting each other (#58).
+- `--split-per-abi`, or `split_per_abi: true` in pubspec.yaml, builds and publishes one APK per ABI, each checked like a single APK; `download()` takes the device's own through `Build.SUPPORTED_ABIS`, and the top-level APK stays the `arm64-v8a` one for older apps. Smaller downloads, and APKs under the Supabase Free plan's 50 MB file limit (#56).
 
 ## 0.1.0
 
