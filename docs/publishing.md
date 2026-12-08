@@ -601,15 +601,20 @@ dart run supabase_app_distribution promote --from beta   # give that release to 
 - `promote --from <name>` points `latest.json` at the channel's release. It
   builds and uploads no APK: it copies the manifest, so devices download the
   file the testers installed, and check it against the same SHA-256. It
-  refuses a release that is not above `latest.json`, and reads both pointers
-  again right before writing, as `promote` does. `--dry-run` only says what
-  it would do.
+  refuses a release that is not above `latest.json`, or signed with another
+  key than `latest.json`'s (a new key goes out through a publish with
+  `--allow-new-signing-key`), and reads both pointers again right before
+  writing, as `promote` does. A `candidate.json` it passes is deleted, as a
+  publish does. `--dry-run` only says what it would do.
 - `--mandatory` and `--min-build` on a channel are for its testers only,
   and stay on the channel's next releases. The app adds production's own, so
   a tester never skips a required update. `promote --from` keeps the
   `minSupportedBuild` of `latest.json`: the channel's was for its testers.
-- `--rollout` does not go with `--channel`: a channel has no staged rollout.
-  A publish to a channel leaves `latest.json` and `candidate.json` alone.
+  For the same reason, a channel build's `release.json` carries production's
+  `minSupportedBuild`, which a publish without `latest.json` goes by.
+- `--rollout` does not go with `--channel`: a channel has no staged rollout
+  of its own, not yet. A publish to a channel leaves `latest.json` and
+  `candidate.json` alone.
 - `prune` keeps the build each channel points at.
 - A channel only hides the release from apps that do not follow it: like
   everything in the public bucket, anyone who knows its name can download it.

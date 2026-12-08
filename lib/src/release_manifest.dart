@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart' as crypto;
 /// downloads_app/<folder>/candidate.json                    <- a staged rollout, if any
 /// downloads_app/<folder>/channels/<name>/latest.json       <- a release channel
 /// downloads_app/<folder>/<semver>/<build>/release.json     <- history, same content
+///                                                             (a channel's: with production's floor)
 /// downloads_app/<folder>/<semver>/<build>/app-release.apk
 /// downloads_app/<folder>/<semver>/<build>/app-<abi>-release.apk <- --split-per-abi
 /// ```

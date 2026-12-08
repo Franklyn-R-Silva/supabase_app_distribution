@@ -553,6 +553,7 @@ void main() {
       Future<ReleaseManifest?> checkBeta({
         ReleaseManifest? latest,
         http.Response? channelAnswer,
+        http.Response? candidateAnswer,
       }) => http.runWithClient(
         beta().checkForUpdate,
         () => MockClient((request) async {
@@ -560,6 +561,9 @@ void main() {
           asked.add(path);
           if (path.endsWith('/com.example.app/channels/beta/latest.json')) {
             return channelAnswer ?? http.Response(notFound, 400);
+          }
+          if (path.endsWith('/com.example.app/candidate.json')) {
+            return candidateAnswer ?? http.Response(notFound, 400);
           }
           if (path.endsWith('/com.example.app/latest.json') && latest != null) {
             return http.Response(latest.encode(), 200);
@@ -652,6 +656,21 @@ void main() {
           channelAnswer: channel(9, minSupportedBuild: 9),
         );
         expect(forced?.minSupportedBuild, 9);
+
+        // A staged rollout above the channel keeps its floor too.
+        final staged = await checkBeta(
+          latest: _release(),
+          channelAnswer: channel(9, minSupportedBuild: 9),
+          candidateAnswer: http.Response(
+            ReleaseManifest.fromJson({
+              ..._release(build: 10).toJson(),
+              'rolloutPercent': 100,
+            }).encode(),
+            200,
+          ),
+        );
+        expect(staged?.build, 10);
+        expect(staged?.isRequiredFor(7), isTrue);
       });
 
       test('a forced channel release holds offline, until a check falls '

@@ -210,8 +210,11 @@ class SupabaseAppDistribution {
         });
       }
     }
-    final offer =
-        await _candidate(info, pending, above: release?.build ?? 0) ?? release;
+    // Through _above too: a candidate never drops the channel's floor.
+    final offer = _above(
+      release,
+      await _candidate(info, pending, above: release?.build ?? 0),
+    );
     if (offer == null) return null;
     // The device's own APK, so the size shown is the one it downloads.
     if (offer.build > installed) {

@@ -71,6 +71,9 @@ takes the higher build, so a tester never falls behind production. Who
 follows which channel is up to the app: a setting, a flag on the user's
 profile, a build flavor.
 
+- What is offered, highest first: a staged rollout's `candidate.json` when
+  the device is in its group and it is above both, then the channel when it
+  is above `latest.json` and the device can install it, then `latest.json`.
 - A channel that is missing or cannot be read falls back to production,
   without an error.
 - The release offered is required when either one is: it has the higher

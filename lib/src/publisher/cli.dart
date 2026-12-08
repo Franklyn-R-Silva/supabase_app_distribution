@@ -178,14 +178,15 @@ parseArguments(List<String> args) {
     if (extra.isNotEmpty) {
       throw FormatException('${extra.join(', ')} only go with prune.');
     }
-    // A publish would ignore it, and ship a new build instead of promoting.
+    // run() promotes on any --from, so without `promote` it is refused, not
+    // taken as one.
     if (options.containsKey('--from')) {
       throw const FormatException('--from only goes with promote.');
     }
     if (options.containsKey('--rollout') && options.containsKey('--channel')) {
       throw const FormatException(
         '--rollout does not go with --channel: a channel has no staged '
-        'rollout. Publish to it\nwithout --rollout.',
+        'rollout of its own (not yet).\nPublish to it without --rollout.',
       );
     }
     if (options.containsKey('--rollout') &&
@@ -336,7 +337,7 @@ class Publisher {
         : rollout == null
         ? StorageLayout.latest(folder)
         : StorageLayout.candidate(folder);
-    final pointerName = pointer.split('/').last;
+    final pointerName = pointer.substring(folder.length + 1);
     final pruneKeep = _positiveInt(app.config['prune_keep'], 'prune_keep');
     if (pruneKeep == 1) {
       throw const PublishException(
@@ -625,7 +626,16 @@ class Publisher {
         },
         minSdk: top.minSdk,
       );
-      final json = manifest.encode();
+      // A channel build's release.json carries production's floor, not the
+      // channel's: a publish without latest.json goes by the newest one.
+      final json =
+          (channel == null
+                  ? manifest
+                  : ReleaseManifest.fromJson({
+                      ...manifest.toJson(),
+                      'minSupportedBuild': published?.minSupportedBuild,
+                    }))
+              .encode();
       final pointerJson = _atPercent(manifest, rollout).encode();
       out.writeln('version  ${manifest.version}');
       for (final a in apks) {
@@ -637,9 +647,17 @@ class Publisher {
       out
         ..writeln(
           '${StorageLayout.release(folder, semver, buildNumber)} and '
-          '$pointer${rollout == null ? '' : ' (plus "rolloutPercent": $rollout)'}:',
+          '$pointer${rollout == null ? '' : ' (plus "rolloutPercent": $rollout)'}'
+          '${channel == null ? '' : " (release.json with production's "
+                    'minSupportedBuild, ${published?.minSupportedBuild})'}:',
         )
-        ..writeln(json.trimRight().split('\n').map((l) => '  $l').join('\n'));
+        ..writeln(
+          (channel == null ? json : pointerJson)
+              .trimRight()
+              .split('\n')
+              .map((l) => '  $l')
+              .join('\n'),
+        );
       if (dryRun) {
         if (pruneKeep != null) {
           out.writeln(
@@ -1434,6 +1452,28 @@ class Publisher {
           'every device already gets\na build as high.',
         );
       }
+      // A new key reaches devices through a publish with
+      // --allow-new-signing-key, never by a promote.
+      final pinned = latest?.signingCertSha256;
+      final found = release.signingCertSha256;
+      final mismatch = pinned == null || found == null
+          ? null
+          : explainSigningMismatch(
+              pinned: pinned,
+              found: found,
+              pinSource: 'the published latest.json',
+            );
+      if (mismatch != null) {
+        throw PublishException(
+          '${release.version} of channel $channel is not promoted. $mismatch\n'
+          'promote --from never changes the key: publish with it instead.',
+        );
+      }
+      // A staged rollout this promote passes, deleted once latest.json moves.
+      final candidate = await _manifest(
+        storage,
+        StorageLayout.candidate(folder),
+      );
       // Production keeps its own forced update: --mandatory on the channel
       // was for its testers.
       final promoted = ReleaseManifest.fromJson({
@@ -1467,6 +1507,17 @@ class Publisher {
         'Promoted ${release.version} from channel $channel: every device '
         'gets the same APK now\n(sha256 ${release.sha256}).',
       );
+      if (candidate != null && candidate.build <= release.build) {
+        try {
+          await storage.delete([StorageLayout.candidate(folder)]);
+          out.writeln('Deleted candidate.json (${candidate.version}).');
+        } on PublishException catch (e) {
+          out.writeln(
+            'warning: candidate.json was not deleted: ${e.message}\nApps '
+            'skip it, as it is not above latest.json; `halt` deletes it.',
+          );
+        }
+      }
       await _notify(storage, folder, flags);
     } finally {
       storage.close();
