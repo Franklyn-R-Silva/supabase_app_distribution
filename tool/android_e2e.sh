@@ -60,7 +60,7 @@ sessions() {
     /install sessions:/ { active = /Active/; next }
     active && /Session [0-9]+:/ { id = $2 + 0 }
     active && index($0, app) { mine[id] = 1 }
-    active && /mCommitted=true|mSealed=true/ { committed[id] = 1 }
+    active && /mCommitted=true/ { committed[id] = 1 }
     END { for (s in mine) print s, ((s in committed) ? "committed" : "open") }'
 }
 committed() { has committed "$(sessions)"; }
@@ -79,7 +79,7 @@ wait_for() {
 
 adb install "$build1"
 # "Install unknown apps": only the user, or adb, can allow it.
-adb shell appops set "$app" REQUEST_INSTALL_PACKAGES allow || true # no such op on Android 7
+adb shell appops set "$app" REQUEST_INSTALL_PACKAGES allow
 if [[ $expect != confirmation ]]; then
   adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS
 fi

@@ -46,9 +46,6 @@ jobs:
           # a script would be flaky, so the check stops at its screen.
           - api-level: 30
             expect: confirmation
-          # Temporary (#102): Android 7.0, reverted before review.
-          - api-level: 24
-            expect: confirmation
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
