@@ -654,6 +654,34 @@ void main() {
       );
     });
 
+    test('explains a developer verification block', () async {
+      Matcher says(String text) => throwsA(
+        isA<UpdateException>()
+            .having((e) => e.failure, 'failure', UpdateFailure.installFailed)
+            .having((e) => e.message, 'message', contains(text)),
+      );
+      onInstall = (_) => throw PlatformException(
+        code: 'DEVELOPER_VERIFICATION_2',
+        message:
+            'INSTALL_FAILED_VERIFICATION_FAILURE: '
+            'Verifier rejected the installation',
+      );
+      await expectLater(
+        distribution.install(File('/a.apk')),
+        says('verified developer'),
+      );
+      onInstall = (_) => throw PlatformException(
+        code: 'DEVELOPER_VERIFICATION_1',
+        message:
+            'INSTALL_FAILED_VERIFICATION_FAILURE: Verification cannot be '
+            'completed because of unavailable network.',
+      );
+      await expectLater(
+        distribution.install(File('/a.apk')),
+        says('connection'),
+      );
+    });
+
     test('reads the installed build and the install permission', () async {
       expect(await distribution.installedBuild(), 7);
       expect(await distribution.canRequestInstalls(), isTrue);
