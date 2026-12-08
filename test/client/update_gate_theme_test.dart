@@ -57,13 +57,18 @@ Future<_FakeDistribution> _pump(
   UpdateGateTheme? theme,
   UpdateGateTheme? app,
   ReleaseManifest? release,
+  UpdateTexts texts = const UpdateTexts(),
 }) async {
   final fake = _FakeDistribution(release ?? _release());
   await tester.pumpWidget(
     MaterialApp(
       theme: ThemeData(extensions: [?app]),
-      builder: (context, child) =>
-          UpdateGate(distribution: fake, theme: theme, child: child!),
+      builder: (context, child) => UpdateGate(
+        distribution: fake,
+        theme: theme,
+        texts: texts,
+        child: child!,
+      ),
       home: const Scaffold(body: Text('app')),
     ),
   );
@@ -140,6 +145,26 @@ void main() {
     expect(half.layout, UpdateBannerLayout.compact);
     expect(a.lerp(b, 0.6).layout, UpdateBannerLayout.minimal);
     expect(a.lerp(null, 0.5), a);
+    // From null, places and sizes switch halfway instead of flying in.
+    const pill = UpdateGateTheme(minimalAlignment: AlignmentDirectional.topEnd);
+    expect(
+      pill.lerp(const UpdateGateTheme(), 0.4).minimalAlignment,
+      AlignmentDirectional.topEnd,
+    );
+    expect(pill.lerp(const UpdateGateTheme(), 0.6).minimalAlignment, isNull);
+    expect(a.lerp(const UpdateGateTheme(), 0.4).progressHeight, 2);
+  });
+
+  test('equal themes are equal', () {
+    UpdateGateTheme make() => UpdateGateTheme(
+      bannerColor: Colors.red,
+      progressBorderRadius: BorderRadius.circular(3),
+      layout: UpdateBannerLayout.compact,
+    );
+    expect(make(), make());
+    expect(make().hashCode, make().hashCode);
+    expect(make(), isNot(make().copyWith(progressHeight: 6)));
+    expect(ThemeData(extensions: [make()]), ThemeData(extensions: [make()]));
   });
 
   testWidgets('every field of the banner reaches its widget', (tester) async {
@@ -172,6 +197,15 @@ void main() {
     expect(material.color, const Color(0xFF0B3D2E));
     expect(material.shape, shape);
     expect(material.elevation, 4);
+    // The app's background shows at the rounded corners.
+    expect(
+      tester
+          .widget<ColoredBox>(
+            find.ancestor(of: _title, matching: find.byType(ColoredBox)).first,
+          )
+          .color,
+      _theme(tester).scaffoldBackgroundColor,
+    );
     expect(
       find.byWidgetPredicate(
         (w) => w is Padding && w.padding == const EdgeInsets.all(20),
@@ -267,38 +301,42 @@ void main() {
       tester,
     ) async {
       const duration = Duration(milliseconds: 400);
-      await _pump(
+      final fake = await _pump(
         tester,
         theme: const UpdateGateTheme(
           transition: UpdateBannerTransition.slide,
           transitionDuration: duration,
           transitionCurve: Curves.easeIn,
+          bannerElevation: 4,
         ),
       );
-      final slide = find.ancestor(
-        of: _title,
-        matching: find.byType(SizeTransition),
-      );
-      final full = tester
-          .getSize(find.ancestor(of: _title, matching: find.byType(Material)))
-          .height;
-      expect(tester.getSize(slide).height, 0);
+      final banner = find.ancestor(of: _title, matching: find.byType(Material));
+      final screen = tester.getSize(find.byType(UpdateGate)).height;
+      final full = tester.getSize(banner).height;
+      double top() => tester.getTopLeft(banner).dy;
+      double app() => tester.getSize(find.byType(Scaffold)).height;
+      expect(top(), screen);
+      expect(app(), screen);
       await tester.pump(duration ~/ 2);
+      final shown = full * Curves.easeIn.transform(0.5);
+      expect(top(), moreOrLessEquals(screen - shown, epsilon: 0.5));
+      expect(app(), moreOrLessEquals(screen - shown, epsilon: 0.5));
+      // Nothing clips it, so its shadow stays.
       expect(
-        tester.getSize(slide).height,
-        moreOrLessEquals(full * Curves.easeIn.transform(0.5), epsilon: 0.5),
-      );
-      expect(
-        tester.widget<SizeTransition>(slide).alignment,
-        Alignment.topCenter,
+        find.ancestor(of: banner, matching: find.byType(ClipRect)),
+        findsNothing,
       );
       await tester.pump(duration ~/ 2);
-      expect(tester.getSize(slide).height, full);
+      expect(top(), screen - full);
 
       await tester.tap(find.text('Not now'));
       await tester.pump();
       await tester.pump(duration ~/ 2);
       expect(_title, findsOneWidget);
+      // Still tappable while it leaves, but it was dismissed.
+      await tester.tap(find.text('Update'), warnIfMissed: false);
+      await tester.pump();
+      expect(fake.onProgress, isNull);
       // An animation ends on the first frame past its duration.
       await tester.pump(duration ~/ 2 + const Duration(milliseconds: 1));
       expect(_title, findsNothing);
@@ -677,8 +715,12 @@ void main() {
       );
       expect(find.byIcon(Icons.refresh), findsOneWidget);
       expect(
-        find.bySemanticsLabel('Incomplete file.\nTry again'),
-        findsOneWidget,
+        tester.getSemantics(find.byType(TextButton)),
+        isSemantics(
+          isButton: true,
+          isLiveRegion: true,
+          label: 'Incomplete file.\nTry again',
+        ),
       );
       await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
 
@@ -689,12 +731,14 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('a custom banner still sits below the app', (tester) async {
+    testWidgets('a custom banner sits below the app, untouched by the theme', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         MaterialApp(
           builder: (context, child) => UpdateGate(
             distribution: _FakeDistribution(_release()),
-            theme: minimal,
+            theme: minimal.copyWith(transition: UpdateBannerTransition.size),
             bannerBuilder: (context, update) => const Text('custom'),
             child: child!,
           ),
@@ -705,6 +749,13 @@ void main() {
       expect(
         tester.getBottomLeft(find.text('custom')).dy,
         tester.view.physicalSize.height / tester.view.devicePixelRatio,
+      );
+      expect(
+        find.ancestor(
+          of: find.text('custom'),
+          matching: find.byType(AnimatedSwitcher),
+        ),
+        findsNothing,
       );
     });
   });
@@ -742,5 +793,43 @@ void main() {
       expect(find.byIcon(Icons.close).hitTestable(), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     }
+
+    await _pump(
+      tester,
+      theme: const UpdateGateTheme(layout: UpdateBannerLayout.compact),
+      release: _release(notes: List.filled(40, '- A change.').join('\n')),
+    );
+    await tester.tap(find.text('1.1.0 (43.0 MB)'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(SingleChildScrollView), findsOneWidget);
+    expect(tester.getSize(find.byType(Scaffold)).height, greaterThan(200));
+  });
+
+  testWidgets('the compact version and the pill\'s percent are texts', (
+    tester,
+  ) async {
+    final texts = UpdateTexts(
+      shortVersion: (r) => '${r.semver} · 43,0 MB',
+      percent: (p) => '$p %',
+    );
+    await _pump(
+      tester,
+      texts: texts,
+      theme: const UpdateGateTheme(layout: UpdateBannerLayout.compact),
+    );
+    expect(find.text('1.1.0 · 43,0 MB'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    final fake = await _pump(
+      tester,
+      texts: texts,
+      theme: const UpdateGateTheme(layout: UpdateBannerLayout.minimal),
+    );
+    await tester.tap(find.text('Update'));
+    await tester.pump();
+    fake.onProgress!(62, 100);
+    await tester.pump();
+    expect(find.text('62 %'), findsOneWidget);
   });
 }

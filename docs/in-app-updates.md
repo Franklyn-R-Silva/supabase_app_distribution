@@ -104,6 +104,9 @@ UpdateGate(
         'over other apps", so it opens again by itself after an update.',
     reopenAllow: 'Allow',
     reopenLater: 'Later',
+    // The compact banner's line and the minimal pill's progress.
+    shortVersion: (r) => r.semver,
+    percent: (percent) => '$percent %',
   ),
   child: child!,
 )
@@ -177,18 +180,35 @@ gate; its fields win over the ones in `ThemeData`, field by field.
   keeps all its padding. Tap it to update; tap its close icon, or long-press
   it, for "Not now". While downloading it shows a progress ring. Place it with
   `minimalAlignment` (`AlignmentDirectional.bottomEnd` by default) and
-  `minimalMargin` (16 by default), for example clear of a floating action
-  button: `minimalMargin: EdgeInsets.only(right: 16, bottom: 88)`.
+  `minimalMargin` (16 by default). The pill sits above the app's navigator,
+  so it also covers the app's dialogs, bottom sheets and snack bars: keep it
+  clear of them, for example of a floating action button with
+  `minimalMargin: EdgeInsetsDirectional.only(end: 16, bottom: 88)`, or below
+  an app bar with `minimalAlignment: AlignmentDirectional.topEnd` and
+  `minimalMargin: EdgeInsetsDirectional.only(top: kToolbarHeight + 8, end: 16)`.
 
-Every field applies to every layout: the pill takes the banner's colors,
-shape (a stadium by default) and elevation (3 by default). The blocking
-screen of a required update fills the screen in every layout, because it has
-to block. A banner from `bannerBuilder` always sits below the app.
+Most fields apply to every layout, and each field's dartdoc says what it does
+in each one:
+
+- the compact and minimal layouts have no title, so `titleStyle` is for the
+  standard banner only;
+- the pill is itself the update button, in `foregroundColor`: it takes no
+  `updateButtonStyle`, and it shows no error text (`errorStyle`), it turns
+  `bannerFailedColor` and reads the error to screen readers;
+- `bannerShape`, `bannerElevation` and `bannerPadding` style the bar in the
+  standard and compact layouts and the pill in the minimal one (a stadium
+  with elevation 3 by default);
+- `progressHeight` and `progressBorderRadius` style the bar and the compact
+  line; the ring keeps its own 3 dp.
+
+The blocking screen of a required update fills the screen in every layout,
+because it has to block. The theme styles only the built-in UI: a banner from
+`bannerBuilder` always sits below the app and shows at once.
 
 The banner always sits at the bottom. At the top it would take the status
-bar's place from the app's `AppBar`, whose colors set the status bar icons;
-for the top of the screen, use `minimal` with
-`minimalAlignment: AlignmentDirectional.topEnd`.
+bar's place from the app's `AppBar`, whose `AnnotatedRegion` sets the status
+bar icons, and the builders would need another safe area. For the top of the
+screen, use `minimal` with `minimalAlignment: AlignmentDirectional.topEnd`.
 
 ### Motion
 
@@ -196,8 +216,8 @@ for the top of the screen, use `minimal` with
 (the default), over `transitionDuration` (250 ms) with `transitionCurve`
 (`Curves.easeOutCubic`). With a transition, the steps (idle, downloading,
 installing, failed) cross-fade too. `animateProgress: true` makes the
-progress glide from one value to the next instead of jumping. The transition
-also brings a `bannerBuilder`'s banner in and out.
+progress glide from one value to the next instead of jumping. `slide` keeps
+the banner's shadow; `size` clips the banner while it grows, shadow included.
 
 When the system asks to remove animations (Android's "Remove animations",
 `MediaQuery.disableAnimations`), nothing moves.

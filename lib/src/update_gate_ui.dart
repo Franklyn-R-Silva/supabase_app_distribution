@@ -43,9 +43,16 @@ Widget _showHide(
         sizeFactor: animation,
         child: child,
       ),
-      _ => SizeTransition(
-        sizeFactor: animation,
-        alignment: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
+      // Unlike SizeTransition, no clip: the shadow stays. The part still
+      // hidden hangs past the screen's edge, or past the pill's place.
+      _ => AnimatedBuilder(
+        animation: animation,
+        builder: (context, child) => Align(
+          alignment: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
+          widthFactor: 1,
+          heightFactor: animation.value < 0 ? 0 : animation.value,
+          child: child,
+        ),
         child: child,
       ),
     },
@@ -200,7 +207,7 @@ class _BannerState extends State<_Banner> {
     final theme = Theme.of(context);
     final layout = t.layout ?? UpdateBannerLayout.standard;
     final minimal = layout == UpdateBannerLayout.minimal;
-    return Material(
+    final banner = Material(
       color: widget.update.step == UpdateStep.failed
           ? t.bannerFailedColor ?? theme.colorScheme.errorContainer
           : t.bannerColor ?? theme.colorScheme.primaryContainer,
@@ -216,6 +223,10 @@ class _BannerState extends State<_Banner> {
         UpdateBannerLayout.minimal => _minimal(context),
       },
     );
+    // Nothing is painted below the app: rounded corners would show a void.
+    return minimal
+        ? banner
+        : ColoredBox(color: theme.scaffoldBackgroundColor, child: banner);
   }
 
   Widget _standard(BuildContext context) {
@@ -287,7 +298,7 @@ class _BannerState extends State<_Banner> {
             icon: Icon(Icons.close, semanticLabel: texts.later),
           );
     final version = Text(
-      '${release.semver}${UpdateTexts._size(release)}',
+      texts.shortVersion(release),
       semanticsLabel: texts.available(release),
     );
     final (Widget lead, List<Widget> actions) = switch (u.step) {
@@ -374,9 +385,15 @@ class _BannerState extends State<_Banner> {
                     ),
                   ),
                   if (_notes && u.step == UpdateStep.idle)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Text(release.notes),
+                    // Long notes scroll instead of pushing the app away.
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.sizeOf(context).height / 3,
+                      ),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(release.notes),
+                      ),
                     ),
                 ],
               ),
@@ -444,14 +461,15 @@ class _BannerState extends State<_Banner> {
       ],
       UpdateStep.failed => [
         Flexible(
-          child: Semantics(
-            liveRegion: true,
-            child: TextButton.icon(
-              style: style,
-              onPressed: u.update,
-              onLongPress: u.later,
-              icon: const Icon(Icons.refresh),
-              label: Text(
+          child: TextButton.icon(
+            style: style,
+            onPressed: u.update,
+            onLongPress: u.later,
+            icon: const Icon(Icons.refresh),
+            // Inside the button, so its node is the live region.
+            label: Semantics(
+              liveRegion: true,
+              child: Text(
                 texts.retry,
                 semanticsLabel: '${texts.error(u.error!)}\n${texts.retry}',
               ),
@@ -480,13 +498,13 @@ class _BannerState extends State<_Banner> {
                       value: value,
                       color: t.progressColor,
                       backgroundColor: t.progressTrackColor,
-                      strokeWidth: t.progressHeight ?? 3,
+                      strokeWidth: 3,
                     ),
                   ),
                 ),
                 if (u.percent != null) ...[
                   const SizedBox(width: 8),
-                  Text('${u.percent}%', style: TextStyle(color: fg)),
+                  Text(texts.percent(u.percent!), style: TextStyle(color: fg)),
                 ],
               ],
             ),

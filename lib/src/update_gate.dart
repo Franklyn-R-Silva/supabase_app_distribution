@@ -28,6 +28,8 @@ class UpdateTexts {
     this.reopenBody = _reopenBody,
     this.reopenAllow = 'Allow',
     this.reopenLater = 'Not now',
+    this.shortVersion = _shortVersion,
+    this.percent = _percentText,
   });
 
   /// Banner title of an optional update.
@@ -75,6 +77,13 @@ class UpdateTexts {
       'again by itself afterwards, pick this app on the next screen and turn '
       'on "Display over other apps".';
 
+  /// Version and size on the compact banner's one line, such as
+  /// `1.4.0 (31.1 MB)`; screen readers read [available] instead.
+  final String Function(ReleaseManifest release) shortVersion;
+
+  /// Download progress next to the minimal pill's ring, such as `62%`.
+  final String Function(int percent) percent;
+
   static String _size(ReleaseManifest r) => r.sizeBytes > 0
       ? ' (${(r.sizeBytes / 1024 / 1024).toStringAsFixed(1)} MB)'
       : '';
@@ -87,6 +96,10 @@ class UpdateTexts {
 
   static String _downloading(int? percent) =>
       'Downloading the update…${percent == null ? '' : ' $percent%'}';
+
+  static String _shortVersion(ReleaseManifest r) => '${r.semver}${_size(r)}';
+
+  static String _percentText(int percent) => '$percent%';
 
   static String _error(Object e) =>
       e is UpdateException ? e.message : 'The update failed. Try again.';
@@ -288,7 +301,13 @@ class _UpdateGateState extends State<UpdateGate> {
 
   Future<void> _update() async {
     final release = _release;
-    if (release == null || _busy || !mounted) return;
+    // A banner hidden with "Not now" stays tappable while it animates away.
+    if (release == null ||
+        _busy ||
+        !mounted ||
+        (!_required && _dismissedBuild == release.build)) {
+      return;
+    }
     _busy = true;
     setState(() {
       _step = UpdateStep.downloading;
@@ -348,7 +367,8 @@ class _UpdateGateState extends State<UpdateGate> {
         theme.layout == UpdateBannerLayout.minimal;
     final banner = _showHide(
       context,
-      theme,
+      // The theme styles only the built-in UI: a builder's banner shows at once.
+      widget.bannerBuilder == null ? theme : const UpdateGateTheme(),
       show
           ? widget.bannerBuilder?.call(context, _state(release)) ??
                 _Banner(update: _state(release), texts: widget.texts, t: theme)

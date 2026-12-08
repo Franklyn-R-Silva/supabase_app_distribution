@@ -27,13 +27,15 @@ enum UpdateBannerTransition {
   /// At once.
   none,
 
-  /// Slides in from the edge it sits on, pushing the app aside.
+  /// Slides in from the edge it sits on, pushing the app aside; its shadow
+  /// stays.
   slide,
 
   /// Fades in and out.
   fade,
 
-  /// Grows from its middle, and shrinks back.
+  /// Grows from its middle, and shrinks back; it is clipped meanwhile, its
+  /// shadow included.
   size,
 }
 
@@ -92,25 +94,31 @@ class UpdateGateTheme extends ThemeExtension<UpdateGateTheme> {
   /// [bannerFailedColor].
   final Color? foregroundColor;
 
-  /// Style of the banner's title, over `TextTheme.titleSmall`.
+  /// Style of the standard banner's title, over `TextTheme.titleSmall`; the
+  /// compact and minimal layouts have no title.
   final TextStyle? titleStyle;
 
   /// Style of the banner's other texts (the notes and the progress), over
   /// `TextTheme.bodyMedium`.
   final TextStyle? bodyStyle;
 
-  /// Style of the failure's text on the banner and the blocking screen; in
-  /// `ColorScheme.error` by default.
+  /// Style of the failure's text on the standard and compact banners and the
+  /// blocking screen; in `ColorScheme.error` by default. The pill of
+  /// [UpdateBannerLayout.minimal] shows no error text: it turns
+  /// [bannerFailedColor] and reads the error to screen readers.
   final TextStyle? errorStyle;
 
-  /// Shape of the banner, for example rounded top corners; a stadium for
-  /// [UpdateBannerLayout.minimal] by default.
+  /// Shape of the banner, for example rounded top corners: of the bar in the
+  /// standard and compact layouts (a rectangle by default), of the pill in
+  /// [UpdateBannerLayout.minimal] (a stadium by default).
   final ShapeBorder? bannerShape;
 
   /// Elevation of the banner; 0 by default, 3 for [UpdateBannerLayout.minimal].
   final double? bannerElevation;
 
-  /// Space between the banner's edge and its content.
+  /// Space between the banner's edge and its content: by default 16, 12, 16
+  /// and 8 in the standard layout, 16 at the start and 4 at the end in the
+  /// compact one, and 4 on the sides of the pill.
   final EdgeInsetsGeometry? bannerPadding;
 
   /// Color of the progress bar, line or ring.
@@ -119,13 +127,18 @@ class UpdateGateTheme extends ThemeExtension<UpdateGateTheme> {
   /// Color of the track behind the progress.
   final Color? progressTrackColor;
 
-  /// Thickness of the progress bar, line or ring.
+  /// Thickness of the progress bar (4 by default) and of the compact
+  /// layout's line (3 by default). The ring of [UpdateBannerLayout.minimal]
+  /// keeps its own 3, which fits its 20 dp.
   final double? progressHeight;
 
-  /// Corners of the progress bar and line.
+  /// Corners of the progress bar and line; the ring has none.
   final BorderRadiusGeometry? progressBorderRadius;
 
-  /// Style of the button that updates or tries again.
+  /// Style of the button that updates or tries again, on the standard
+  /// banner, the blocking screen and the compact line (where "Try again" is an
+  /// icon). The pill of [UpdateBannerLayout.minimal] is itself that button,
+  /// in [foregroundColor].
   ///
   /// The buttons keep their 48 dp tap target unless the style sets
   /// `minimumSize` or `tapTargetSize`.
@@ -157,9 +170,10 @@ class UpdateGateTheme extends ThemeExtension<UpdateGateTheme> {
   /// default.
   ///
   /// With any other transition, the banner's steps (idle, downloading,
-  /// installing, failed) also cross-fade. It applies to a banner drawn by
-  /// `UpdateGate.bannerBuilder` too. Nothing moves while the system asks to
-  /// remove animations (`MediaQuery.disableAnimations`).
+  /// installing, failed) also cross-fade. A banner drawn by
+  /// `UpdateGate.bannerBuilder` appears at once: the theme styles only the
+  /// built-in UI. Nothing moves while the system asks to remove animations
+  /// (`MediaQuery.disableAnimations`).
   final UpdateBannerTransition? transition;
 
   /// How long [transition], the cross-fade between steps and
@@ -178,7 +192,9 @@ class UpdateGateTheme extends ThemeExtension<UpdateGateTheme> {
   ///
   /// The blocking screen of a required update fills the screen in every
   /// layout, and a banner drawn by `UpdateGate.bannerBuilder` always sits
-  /// below the app.
+  /// below the app. The pill of [UpdateBannerLayout.minimal] floats above the
+  /// app's navigator, so it covers the app's dialogs, bottom sheets and
+  /// snack bars too: place it clear of them with [minimalMargin].
   final UpdateBannerLayout? layout;
 
   /// Where the pill of [UpdateBannerLayout.minimal] floats;
@@ -186,8 +202,9 @@ class UpdateGateTheme extends ThemeExtension<UpdateGateTheme> {
   final AlignmentGeometry? minimalAlignment;
 
   /// Space between the pill of [UpdateBannerLayout.minimal] and the screen's
-  /// safe area, for example to clear a floating action button or a bottom
-  /// navigation bar; 16 on every side by default.
+  /// safe area, for example `EdgeInsetsDirectional.only(end: 16, bottom: 88)`
+  /// to clear a floating action button, or `top: kToolbarHeight + 8` below an
+  /// app bar; 16 on every side by default.
   final EdgeInsetsGeometry? minimalMargin;
 
   @override
@@ -291,6 +308,10 @@ class UpdateGateTheme extends ThemeExtension<UpdateGateTheme> {
     if (other == null) return this;
     // What cannot blend switches halfway.
     T step<T>(T a, T b) => t < 0.5 ? a : b;
+    // Sizes and places blend only between two values: from null they would
+    // grow from zero, and the pill would fly in from the center.
+    T? both<T>(T? a, T? b, T? Function(T?, T?, double) lerp) =>
+        a == null || b == null ? step(a, b) : lerp(a, b, t);
     return UpdateGateTheme(
       bannerColor: Color.lerp(bannerColor, other.bannerColor, t),
       bannerFailedColor: Color.lerp(
@@ -302,12 +323,12 @@ class UpdateGateTheme extends ThemeExtension<UpdateGateTheme> {
       titleStyle: TextStyle.lerp(titleStyle, other.titleStyle, t),
       bodyStyle: TextStyle.lerp(bodyStyle, other.bodyStyle, t),
       errorStyle: TextStyle.lerp(errorStyle, other.errorStyle, t),
-      bannerShape: ShapeBorder.lerp(bannerShape, other.bannerShape, t),
-      bannerElevation: lerpDouble(bannerElevation, other.bannerElevation, t),
-      bannerPadding: EdgeInsetsGeometry.lerp(
+      bannerShape: both(bannerShape, other.bannerShape, ShapeBorder.lerp),
+      bannerElevation: both(bannerElevation, other.bannerElevation, lerpDouble),
+      bannerPadding: both(
         bannerPadding,
         other.bannerPadding,
-        t,
+        EdgeInsetsGeometry.lerp,
       ),
       progressColor: Color.lerp(progressColor, other.progressColor, t),
       progressTrackColor: Color.lerp(
@@ -315,11 +336,11 @@ class UpdateGateTheme extends ThemeExtension<UpdateGateTheme> {
         other.progressTrackColor,
         t,
       ),
-      progressHeight: lerpDouble(progressHeight, other.progressHeight, t),
-      progressBorderRadius: BorderRadiusGeometry.lerp(
+      progressHeight: both(progressHeight, other.progressHeight, lerpDouble),
+      progressBorderRadius: both(
         progressBorderRadius,
         other.progressBorderRadius,
-        t,
+        BorderRadiusGeometry.lerp,
       ),
       updateButtonStyle: ButtonStyle.lerp(
         updateButtonStyle,
@@ -342,7 +363,11 @@ class UpdateGateTheme extends ThemeExtension<UpdateGateTheme> {
         other.requiredIconColor,
         t,
       ),
-      requiredIconSize: lerpDouble(requiredIconSize, other.requiredIconSize, t),
+      requiredIconSize: both(
+        requiredIconSize,
+        other.requiredIconSize,
+        lerpDouble,
+      ),
       requiredTitleStyle: TextStyle.lerp(
         requiredTitleStyle,
         other.requiredTitleStyle,
@@ -358,16 +383,82 @@ class UpdateGateTheme extends ThemeExtension<UpdateGateTheme> {
       transitionCurve: step(transitionCurve, other.transitionCurve),
       animateProgress: step(animateProgress, other.animateProgress),
       layout: step(layout, other.layout),
-      minimalAlignment: AlignmentGeometry.lerp(
+      minimalAlignment: both(
         minimalAlignment,
         other.minimalAlignment,
-        t,
+        AlignmentGeometry.lerp,
       ),
-      minimalMargin: EdgeInsetsGeometry.lerp(
+      minimalMargin: both(
         minimalMargin,
         other.minimalMargin,
-        t,
+        EdgeInsetsGeometry.lerp,
       ),
     );
   }
+
+  // Equal themes keep ThemeData equal, so an inline one does not animate
+  // the app's theme on every rebuild.
+  @override
+  bool operator ==(Object other) =>
+      other is UpdateGateTheme &&
+      other.bannerColor == bannerColor &&
+      other.bannerFailedColor == bannerFailedColor &&
+      other.foregroundColor == foregroundColor &&
+      other.titleStyle == titleStyle &&
+      other.bodyStyle == bodyStyle &&
+      other.errorStyle == errorStyle &&
+      other.bannerShape == bannerShape &&
+      other.bannerElevation == bannerElevation &&
+      other.bannerPadding == bannerPadding &&
+      other.progressColor == progressColor &&
+      other.progressTrackColor == progressTrackColor &&
+      other.progressHeight == progressHeight &&
+      other.progressBorderRadius == progressBorderRadius &&
+      other.updateButtonStyle == updateButtonStyle &&
+      other.laterButtonStyle == laterButtonStyle &&
+      other.requiredBackgroundColor == requiredBackgroundColor &&
+      other.requiredIcon == requiredIcon &&
+      other.requiredIconColor == requiredIconColor &&
+      other.requiredIconSize == requiredIconSize &&
+      other.requiredTitleStyle == requiredTitleStyle &&
+      other.requiredBodyStyle == requiredBodyStyle &&
+      other.transition == transition &&
+      other.transitionDuration == transitionDuration &&
+      other.transitionCurve == transitionCurve &&
+      other.animateProgress == animateProgress &&
+      other.layout == layout &&
+      other.minimalAlignment == minimalAlignment &&
+      other.minimalMargin == minimalMargin;
+
+  @override
+  int get hashCode => Object.hashAll([
+    bannerColor,
+    bannerFailedColor,
+    foregroundColor,
+    titleStyle,
+    bodyStyle,
+    errorStyle,
+    bannerShape,
+    bannerElevation,
+    bannerPadding,
+    progressColor,
+    progressTrackColor,
+    progressHeight,
+    progressBorderRadius,
+    updateButtonStyle,
+    laterButtonStyle,
+    requiredBackgroundColor,
+    requiredIcon,
+    requiredIconColor,
+    requiredIconSize,
+    requiredTitleStyle,
+    requiredBodyStyle,
+    transition,
+    transitionDuration,
+    transitionCurve,
+    animateProgress,
+    layout,
+    minimalAlignment,
+    minimalMargin,
+  ]);
 }

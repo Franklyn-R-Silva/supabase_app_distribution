@@ -121,7 +121,7 @@ void main() {
     // Clear of the sample app's floating action button.
     const pill = UpdateGateTheme(
       layout: UpdateBannerLayout.minimal,
-      minimalMargin: EdgeInsets.only(right: 16, bottom: 88),
+      minimalMargin: EdgeInsetsDirectional.only(end: 16, bottom: 88),
     );
     final recorder = await _Recorder.start(
       tester,
