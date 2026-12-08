@@ -38,6 +38,10 @@ jobs:
           # Android 12+ with "Install unknown apps" allowed: a silent update.
           - api-level: 34
             expect: update
+          # The same, with "Display over other apps" allowed: the app opens
+          # again by itself.
+          - api-level: 34
+            expect: reopen
           # Below Android 12 the system always asks. Tapping its button from
           # a script would be flaky, so the check stops at its screen.
           - api-level: 30

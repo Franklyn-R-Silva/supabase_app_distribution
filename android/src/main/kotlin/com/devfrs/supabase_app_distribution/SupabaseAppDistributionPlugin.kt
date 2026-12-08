@@ -1,9 +1,13 @@
 package com.devfrs.supabase_app_distribution
 
+import android.Manifest
+import android.app.ActivityManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -43,6 +47,7 @@ class SupabaseAppDistributionPlugin :
     private lateinit var context: Context
     private var activity: ActivityPluginBinding? = null
     private var pendingSettings: MethodChannel.Result? = null
+    private var pendingReopen: MethodChannel.Result? = null
     private var pendingInstall: MethodChannel.Result? = null
     private val statusListener: (Intent) -> Unit = { onInstallStatus(it) }
 
@@ -72,6 +77,8 @@ class SupabaseAppDistributionPlugin :
             "appInfo" -> result.success(appInfo())
             "canRequestInstalls" -> result.success(canRequestInstalls())
             "openInstallSettings" -> openInstallSettings(result)
+            "canReopenAfterUpdate" -> result.success(canReopenAfterUpdate())
+            "openReopenSettings" -> openReopenSettings(result)
             "install" -> install(call.argument<String>("path"), result)
             else -> result.notImplemented()
         }
@@ -91,6 +98,16 @@ class SupabaseAppDistributionPlugin :
             "cacheDir" to context.cacheDir.path,
             // In the device's order of preference; the codec takes a List, not an array.
             "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
+            // Kept until the app's data is cleared, unlike the cache, and left
+            // out of Auto Backup, so a restore never brings it to a new device.
+            "noBackupDir" to context.noBackupFilesDir.path,
+            // Only silent updates (Android 12+, with the permission kept) close
+            // the app with nobody watching; Android's own screens end with "Open".
+            "canAskToReopen" to (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    declares(Manifest.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION) &&
+                    canAskToReopen()
+                ),
         )
     }
 
@@ -108,17 +125,69 @@ class SupabaseAppDistributionPlugin :
         pendingSettings?.success(canRequestInstalls())
         pendingSettings = result
         // For a result: without the return the app cannot know when to look again.
-        binding.activity.startActivityForResult(
-            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")),
-            REQUEST_INSTALL_SETTINGS,
-        )
+        try {
+            binding.activity.startActivityForResult(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")),
+                REQUEST_INSTALL_SETTINGS,
+            )
+        } catch (e: ActivityNotFoundException) {
+            // A build without this screen: answer now, or never.
+            pendingSettings = null
+            result.success(canRequestInstalls())
+        }
+    }
+
+    // Android 10+ only: below it an app may open itself from the background.
+    // An undeclared permission shows a greyed-out switch, and Android Go has
+    // no such setting: never send the user there.
+    private fun canAskToReopen(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            !(context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice &&
+            declares(Manifest.permission.SYSTEM_ALERT_WINDOW)
+
+    // In the merged manifest, so a tools:node="remove" counts.
+    @Suppress("DEPRECATION")
+    private fun declares(permission: String): Boolean =
+        context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions?.contains(permission) == true
+
+    private fun canReopenAfterUpdate(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            (canAskToReopen() && Settings.canDrawOverlays(context))
+
+    private fun openReopenSettings(result: MethodChannel.Result) {
+        val binding = activity
+        if (canReopenAfterUpdate() || !canAskToReopen() || binding == null) {
+            result.success(canReopenAfterUpdate())
+            return
+        }
+        pendingReopen?.success(canReopenAfterUpdate())
+        pendingReopen = result
+        // Android 11+ ignores the package and opens the list of apps.
+        try {
+            binding.activity.startActivityForResult(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")),
+                REQUEST_REOPEN_SETTINGS,
+            )
+        } catch (e: ActivityNotFoundException) {
+            pendingReopen = null
+            result.success(false)
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != REQUEST_INSTALL_SETTINGS) return false
         // resultCode is CANCELED even when the user allows it; only the check tells.
-        pendingSettings?.success(canRequestInstalls())
-        pendingSettings = null
+        when (requestCode) {
+            REQUEST_INSTALL_SETTINGS -> {
+                pendingSettings?.success(canRequestInstalls())
+                pendingSettings = null
+            }
+            REQUEST_REOPEN_SETTINGS -> {
+                pendingReopen?.success(canReopenAfterUpdate())
+                pendingReopen = null
+            }
+            else -> return false
+        }
         return true
     }
 
@@ -264,6 +333,7 @@ class SupabaseAppDistributionPlugin :
 
     private companion object {
         const val REQUEST_INSTALL_SETTINGS = 0x5AD1
+        const val REQUEST_REOPEN_SETTINGS = 0x5AD3
         const val NO_SESSION = -1
     }
 }
