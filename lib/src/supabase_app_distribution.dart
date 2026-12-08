@@ -450,6 +450,8 @@ class SupabaseAppDistribution {
         'The downloaded file is incomplete. Try again to download it again.',
       );
     }
+    // Gone until download() notes the new APK: never next to another one.
+    await _quietly(_marker(apk).delete);
     return part.rename(apk.path);
   }
 
@@ -506,9 +508,10 @@ class SupabaseAppDistribution {
     release = _forDevice(release, info);
     final apk = _apk(info);
     try {
-      final size = await apk.length();
+      // Sync: one stat and a 64-byte file.
+      final size = apk.lengthSync();
       return (release.sizeBytes == 0 || size == release.sizeBytes) &&
-          await _marker(apk).readAsString() == release.sha256;
+          _marker(apk).readAsStringSync() == release.sha256;
     } on FileSystemException {
       return false;
     }

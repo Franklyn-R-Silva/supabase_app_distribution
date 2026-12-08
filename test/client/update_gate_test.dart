@@ -43,6 +43,18 @@ class _FakeDistribution implements SupabaseAppDistribution {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+// Like a fake written before isDownloaded(): noSuchMethod throws at once.
+class _NoIsDownloaded extends _FakeDistribution {
+  _NoIsDownloaded(super.release);
+
+  @override
+  Future<bool> isDownloaded(ReleaseManifest release) =>
+      throw NoSuchMethodError.withInvocation(
+        this,
+        Invocation.method(#isDownloaded, [release]),
+      );
+}
+
 ReleaseManifest _release({int? minSupportedBuild}) => ReleaseManifest(
   semver: '1.1.0',
   build: 8,
@@ -123,10 +135,26 @@ void main() {
     await tester.pump();
     expect(find.text('Installing the update…'), findsOneWidget);
 
-    // The APK was gone after all: the real download shows.
+    // The APK was gone after all: the real download shows, even of an
+    // unknown size.
+    fake.onProgress!(10, 0);
+    await tester.pump();
+    expect(find.text('Downloading the update…'), findsOneWidget);
+    expect(find.text('Version 1.1.0 is available (43.0 MB)'), findsOneWidget);
     fake.onProgress!(50, 100);
     await tester.pump();
     expect(find.text('Downloading the update… 50%'), findsOneWidget);
+  });
+
+  testWidgets('a fake without isDownloaded still shows the update', (
+    tester,
+  ) async {
+    await _pump(tester, _NoIsDownloaded(_release()));
+    expect(find.text('Version 1.1.0 is available (43.0 MB)'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await _pump(tester, _NoIsDownloaded(_release(minSupportedBuild: 8)));
+    expect(find.text('Update required'), findsOneWidget);
   });
 
   testWidgets('a failure explains itself and offers to try again', (

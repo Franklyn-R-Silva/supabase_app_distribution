@@ -295,7 +295,13 @@ class _UpdateGateState extends State<UpdateGate> {
       final release = await d.checkForUpdate();
       final required =
           release != null && release.isRequiredFor(await d.installedBuild());
-      final downloaded = release != null && await d.isDownloaded(release);
+      var downloaded = false;
+      // Only a label: a fake or mock without it must not hide the update.
+      try {
+        downloaded = release != null && await d.isDownloaded(release);
+      } on Object {
+        downloaded = false;
+      }
       if (mounted) {
         setState(() {
           _release = release;
@@ -353,10 +359,13 @@ class _UpdateGateState extends State<UpdateGate> {
   void _onProgress(int received, int total) {
     final percent = total > 0 ? (received * 100 ~/ total).clamp(0, 100) : null;
     // Chunks arrive hundreds of times a second: repaint once per percent.
-    if (percent == _percent || !mounted) return;
+    if ((percent == _percent && _step == UpdateStep.downloading) || !mounted) {
+      return;
+    }
     // Progress means a real download, even when the APK looked ready.
     setState(() {
       _step = UpdateStep.downloading;
+      _downloaded = false;
       _percent = percent;
     });
   }
