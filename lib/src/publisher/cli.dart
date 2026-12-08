@@ -47,6 +47,7 @@ const _commands = {
   'rollout': {'--dry-run', '--rollout', '--no-notify'},
   'promote': {'--dry-run', '--no-notify'},
   'halt': {'--dry-run'},
+  'status': <String>{},
 };
 
 /// The usage printed by `--help`.
@@ -69,6 +70,9 @@ Usage, from the root of the Flutter app:
   dart run supabase_app_distribution halt [--dry-run]
                                                  stop it; devices that
                                                  installed it keep it
+  dart run supabase_app_distribution status      which build the devices run
+                                                 and which updates failed
+                                                 (apps with reportCheckIns)
 
 Options:
   --dry-run                Check and print everything; build, edit and upload
@@ -252,6 +256,8 @@ class Publisher {
         await _pruneCommand(parsed.flags, parsed.options);
       } else if (parsed.command == 'link') {
         await _link(parsed.options);
+      } else if (parsed.command == 'status') {
+        await _status(parsed.options);
       } else if (parsed.command != null) {
         await _rollout(parsed.command!, parsed.flags, parsed.options);
       } else {
@@ -1366,6 +1372,104 @@ class Publisher {
         '$path is not a valid manifest (${e.message}). Fix or delete it in '
         'Supabase Studio, and run again.',
       );
+    }
+  }
+
+  /// `status`: which build the devices run and which updates failed, from
+  /// the check-ins of apps built with `reportCheckIns`, next to the release
+  /// and the staged rollout they are sent to. Reads only, and needs the
+  /// publisher's credentials: only publishers may read the check-ins.
+  Future<void> _status(Map<String, String> options) async {
+    final app = _loadApp(options);
+    final folder = app.config['folder'] ?? _applicationId();
+    _checkName(folder, 'folder', allowSlash: true);
+    final url = _url(app.settings, app.dotEnvKeys);
+    final auth = chooseAuth(app.settings, app.dotEnvKeys);
+    final storage = Storage(url, app.bucket, out);
+    try {
+      await _signIn(storage, auth, app.settings);
+      final rows = await storage.fleet(folder);
+      if (rows == null) {
+        throw const PublishException(
+          'This project has no fleet view yet (app_distribution_fleet is '
+          'missing). Run\n`dart run supabase_app_distribution init` and apply '
+          'the migration it writes.',
+        );
+      }
+      final latest = await _manifest(storage, StorageLayout.latest(folder));
+      final candidate = await _manifest(
+        storage,
+        StorageLayout.candidate(folder),
+      );
+      out.writeln('Released: ${latest?.version ?? 'nothing yet'}');
+      // Apps skip a candidate that is not above latest.json.
+      if (candidate != null && candidate.build > (latest?.build ?? 0)) {
+        out.writeln(
+          'Staged rollout: ${candidate.version} at '
+          '${candidate.rolloutPercent ?? 0}% of devices.',
+        );
+      }
+      if (rows.isEmpty) {
+        out.writeln(
+          'No check-in from $folder in the last 30 days: apps check in only '
+          'with\nSupabaseAppDistribution(client, reportCheckIns: true).',
+        );
+        return;
+      }
+      // Devices that stopped checking in (uninstalled, broken) are counted
+      // apart, so they do not skew the shares.
+      final seen = <int, int>{};
+      final unseen = <int, int>{};
+      final versions = <int, String>{};
+      final failures = <String, int>{};
+      for (final row in rows) {
+        final counts = row.recent ? seen : unseen;
+        counts[row.build] = (counts[row.build] ?? 0) + row.devices;
+        if (row.semver != null) versions[row.build] ??= row.semver!;
+        if (row.failure != null) {
+          final key =
+              '${row.failure!.padRight(18)} to build ${row.failureBuild}';
+          failures[key] = (failures[key] ?? 0) + row.devices;
+        }
+      }
+      void table(Map<int, int> counts, {required bool shares}) {
+        final total = counts.values.fold(0, (a, b) => a + b);
+        for (final build in counts.keys.toList()..sort((a, b) => b - a)) {
+          final n = counts[build]!;
+          final share = '${(n * 100 / total).toStringAsFixed(1)}%';
+          out.writeln(
+            '  ${'$build'.padLeft(6)}  ${(versions[build] ?? '').padRight(14)}'
+            '${'$n'.padLeft(7)}${shares ? share.padLeft(9) : ''}',
+          );
+        }
+      }
+
+      out.writeln(
+        'Devices of $folder seen within 7 days: '
+        '${seen.values.fold(0, (a, b) => a + b)}',
+      );
+      if (seen.isNotEmpty) {
+        out.writeln('   build  version       devices    share');
+        table(seen, shares: true);
+      }
+      if (unseen.isNotEmpty) {
+        out.writeln(
+          'Not seen for 7 days or more: '
+          '${unseen.values.fold(0, (a, b) => a + b)}',
+        );
+        table(unseen, shares: false);
+      }
+      out.writeln(
+        failures.isEmpty
+            ? 'No failed update.'
+            : 'Failed updates, by kind (the last one of each device):',
+      );
+      for (final MapEntry(:key, :value)
+          in failures.entries.toList()..sort((a, b) => b.value - a.value)) {
+        out.writeln('  $key: $value');
+      }
+    } finally {
+      storage.close();
     }
   }
 

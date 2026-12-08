@@ -51,6 +51,10 @@ class FakeSupabase {
   /// the status they get.
   final broadcasts = <Map<String, Object?>>[];
   int broadcastStatus = 202;
+
+  /// The rows of the view app_distribution_fleet; `null` before the SQL
+  /// that adds it is applied.
+  List<Map<String, Object?>>? fleet;
   final _uploads =
       <({String key, String type, int length, BytesBuilder data})>[];
 
@@ -114,6 +118,26 @@ class FakeSupabase {
           'body': jsonDecode(utf8.decode(body)),
         });
         return reply(broadcastStatus);
+      case 'GET' when path == '/rest/v1/app_distribution_fleet' && authorized:
+        if (fleet == null) {
+          return reply(
+            404,
+            '{"code":"PGRST205","message":"Could not find '
+            'the table public.app_distribution_fleet"}',
+          );
+        }
+        final query = r.uri.queryParameters;
+        return reply(
+          200,
+          jsonEncode([
+            for (final row in fleet!)
+              if (query['folder'] == 'eq.${row['folder']}')
+                {
+                  for (final column in query['select']!.split(','))
+                    column: row[column],
+                },
+          ]),
+        );
       case 'GET' when path.startsWith(public):
         final key = path.substring(public.length);
         if (hidden.contains('public/$key')) return reply(400, notFound);
@@ -2170,6 +2194,105 @@ supabase_app_distribution:
         'The link is to this build',
       ),
     );
+  });
+
+  group('status', () {
+    Map<String, Object?> row(
+      int build,
+      String semver,
+      int devices, {
+      bool recent = true,
+      String? failure,
+      String folder = folder,
+    }) => {
+      'folder': folder,
+      'build': build,
+      'semver': semver,
+      'seen_in_7_days': recent,
+      'last_failure': failure,
+      'last_failure_build': failure == null ? null : 3,
+      'devices': devices,
+    };
+
+    setUp(() => pubspec());
+
+    test('shows the devices per build, those not seen for a week, the failed '
+        'updates and the staged rollout', () async {
+      publish(
+        const ReleaseManifest(semver: '1.0.0', build: 2, url: 'u', sha256: 's'),
+      );
+      fake.objects['downloads_app/$folder/candidate.json'] = utf8.encode(
+        const ReleaseManifest(
+          semver: '1.1.0',
+          build: 3,
+          url: 'u',
+          sha256: 's',
+          rolloutPercent: 25,
+        ).encode(),
+      );
+      fake.fleet = [
+        row(3, '1.1.0', 1),
+        row(2, '1.0.0', 2, failure: 'signatureMismatch'),
+        row(2, '1.0.0', 1, failure: 'network'),
+        row(1, '0.9.0', 1, recent: false),
+        row(9, '9.0.0', 5, folder: 'com.example.other'),
+      ];
+      expect(await run(['status']), 0, reason: '$err');
+      expect(
+        out.toString(),
+        contains(
+          'Released: 1.0.0+2\n'
+          'Staged rollout: 1.1.0+3 at 25% of devices.\n'
+          'Devices of $folder seen within 7 days: 4\n'
+          '   build  version       devices    share\n'
+          '       3  1.1.0               1    25.0%\n'
+          '       2  1.0.0               3    75.0%\n'
+          'Not seen for 7 days or more: 1\n'
+          '       1  0.9.0               1\n'
+          'Failed updates, by kind (the last one of each device):\n'
+          '  signatureMismatch  to build 3: 2\n'
+          '  network            to build 3: 1\n',
+        ),
+      );
+      // One request, whatever the size of the fleet.
+      expect(fake.log.where((l) => l.contains('app_distribution')), [
+        'POST /rest/v1/rpc/app_distribution_is_publisher',
+        'GET /rest/v1/app_distribution_fleet',
+      ]);
+    });
+
+    test('says when no app checks in, and when the SQL has no fleet view '
+        'yet', () async {
+      fake.fleet = [row(2, '1.0.0', 1, folder: 'com.example.other')];
+      expect(await run(['status']), 0, reason: '$err');
+      expect(
+        out.toString(),
+        contains(
+          'Released: nothing yet\n'
+          'No check-in from $folder in the last 30 days: apps check in only '
+          'with\nSupabaseAppDistribution(client, reportCheckIns: true).\n',
+        ),
+      );
+
+      fake.fleet = null;
+      expect(await run(['status']), 1);
+      expect(err.toString(), contains('This project has no fleet view yet'));
+    });
+
+    test('needs a publisher, and takes no other option', () async {
+      fake.fleet = [row(2, '1.0.0', 1)];
+      expect(await run(['status'], env: {'SUPABASE_URL': fake.url}), 1);
+      expect(err.toString(), contains('No credentials to publish with.'));
+      fake.publisher = false;
+      expect(await run(['status']), 1);
+      expect(err.toString(), contains('me@example.com is not a publisher.'));
+      expect(
+        fake.log.where((l) => l.contains('app_distribution_fleet')),
+        isEmpty,
+      );
+      expect(await run(['status', '--keep', '3']), 64);
+      expect(err.toString(), contains('status does not take --keep.'));
+    });
   });
 
   group('init', () {

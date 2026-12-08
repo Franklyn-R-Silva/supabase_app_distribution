@@ -122,6 +122,8 @@ class SupabaseAppDistributionPlugin :
             // Kept until the app's data is cleared, unlike the cache, and left
             // out of Auto Backup, so a restore never brings it to a new device.
             "noBackupDir" to context.noBackupFilesDir.path,
+            // For the fleet view's check-ins (reportCheckIns), with sdk above.
+            "versionName" to (info.versionName ?: ""),
             // Every update closes the app. Android 10 and 11 confirm each one,
             // and a session's confirmation just finishes, with no "Open"
             // button; on 12+ only silent updates (the permission kept) ask.

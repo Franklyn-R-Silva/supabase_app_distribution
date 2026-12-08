@@ -509,7 +509,8 @@ dart run supabase_app_distribution halt           # stop it
   another rollout moved one meanwhile: run them again.
 
 Each install of the app keeps a random id, created on the first check that
-finds a candidate above `latest.json`, in the app's private files that
+finds a candidate above `latest.json` (or on its first check-in, see
+[Fleet view](#fleet-view)), in the app's private files that
 Android leaves out of backups. A device is in the
 rollout when the SHA-256 of `<id>:<build>`, read as a number, modulo 100, is
 below the percentage. So a device keeps its answer for a release, raising the
@@ -532,6 +533,50 @@ Clearing the app's data gives it a new id, which may move it in or out.
   init` again and apply the new migration (or run the new SQL by hand): it
   lets publishers overwrite `candidate.json`, which raising a rollout, or
   replacing a live one, needs.
+
+## Fleet view
+
+Whether a release reached the devices, or a staged rollout can go higher:
+
+```sh
+dart run supabase_app_distribution status
+```
+
+```
+Released: 1.4.0+42
+Staged rollout: 1.5.0+43 at 25% of devices.
+Devices of com.example.app seen within 7 days: 120
+   build  version       devices    share
+      43  1.5.0              28    23.3%
+      42  1.4.0              90    75.0%
+      41  1.3.2               2     1.7%
+Not seen for 7 days or more: 6
+      41  1.3.2               6
+Failed updates, by kind (the last one of each device):
+  signatureMismatch  to build 43: 2
+```
+
+It reads the check-ins of the last 30 days that apps built with
+`SupabaseAppDistribution(client, reportCheckIns: true)` send: see
+[Fleet view](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md#fleet-view)
+in the app docs, which says what is stored. So it counts only the installs of
+a build with that option on, and only those that checked in.
+
+- **Shares** count the devices seen within 7 days. Those silent longer
+  (uninstalled, off, broken) are listed apart instead of skewing them.
+- **Failed updates** are the last failure of each device that has not yet
+  installed the build it failed on, by kind (`UpdateFailure`) and the build
+  it was to. `signatureMismatch` means the device needs the app uninstalled
+  and installed again by hand; `installFailed` is often full storage.
+- It needs the publisher's credentials: only publishers may read the
+  check-ins. It changes nothing.
+- The numbers are a diagnostic, not an audit: anyone with the publishable key
+  can send made-up check-ins.
+
+The SQL of this version adds the table, the view `app_distribution_fleet`
+that `status` reads in one request (devices per build, week and failure,
+also handy in the SQL editor) and the function apps call: run
+`dart run supabase_app_distribution init` again and apply the new migration.
 
 ## Rolling back
 

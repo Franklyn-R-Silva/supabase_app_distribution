@@ -16,7 +16,14 @@ It sets up:
   upload and delete objects in that bucket, and overwrite `latest.json` and
   a staged rollout's `candidate.json`, even where another policy of yours
   would let others write there. A published APK or `release.json` is never
-  overwritten, not even by a publisher.
+  overwritten, not even by a publisher;
+- the fleet view: the table `app_distribution_devices`, where apps that turn
+  on `reportCheckIns` report their build and their last failed update through
+  the function `app_distribution_check_in`, and the view
+  `app_distribution_fleet` that `status` reads: the devices of the last 30
+  days per build, whether they checked in within 7 days, and their last
+  failure. Only publishers can read them (see
+  [Fleet view](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md#fleet-view)).
 
 ## Run the SQL
 
@@ -121,7 +128,7 @@ select policyname, cmd, roles, qual, with_check
   from pg_policies where schemaname = 'storage' and tablename = 'objects';
 ```
 
-## The Security Advisor warning
+## The Security Advisor warnings
 
 The Security Advisor flags `app_distribution_is_publisher` (lint 0029, a
 `SECURITY DEFINER` function signed-in users can call). This is expected:
@@ -137,6 +144,24 @@ they are a publisher. Do not follow the advisor's suggestions:
 - Switching it to `SECURITY INVOKER`: it would need `authenticated` to read
   the publishers table, which the advisor flags in turn (lint 0027, when
   `pg_graphql` is on), and revoking that breaks Storage the same way.
+
+It also flags `app_distribution_check_in` twice (lint 0028, callable with the
+anon key, and lint 0029, by signed-in users). This is expected too: it is the
+fleet view's way in, and apps call it with the publishable key, signed in or
+not. It writes only the row of the install id it is given, after checking
+every argument, and reads nothing back. Do not follow the advisor's
+suggestions:
+
+- Revoking `EXECUTE` from `anon` or `authenticated`: the check-ins of those
+  apps fail, quietly, and `status` shows nothing.
+- Switching it to `SECURITY INVOKER`: apps would need to write the table
+  themselves, and could then write any row, not only their own.
+
+When `pg_graphql` is on, lint 0027 also lists `app_distribution_devices` and
+`app_distribution_fleet`, which signed-in users may select so that publishers
+can: that shows their names and columns, which this file publishes anyway,
+to the GraphQL schema of signed-in users. RLS lets publishers alone read a
+row. Leave it.
 
 ## File size
 

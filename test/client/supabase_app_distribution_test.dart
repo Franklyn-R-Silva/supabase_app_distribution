@@ -11,7 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase/supabase.dart';
 import 'package:supabase_app_distribution/src/supabase_app_distribution.dart'
-    show lockHeartbeat;
+    show lockHeartbeat, reportFailure;
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 
 const _channel = MethodChannel('supabase_app_distribution');
@@ -92,6 +92,7 @@ void main() {
               'noBackupDir': noBackup.path,
               'supportedAbis': supportedAbis,
               'sdk': sdk,
+              'versionName': '1.0.0',
             },
             'install' => onInstall?.call(call),
             'canRequestInstalls' || 'openInstallSettings' => true,
@@ -1101,6 +1102,209 @@ void main() {
       );
     });
   });
+
+  group('check-ins', () {
+    late List<http.Request> sent;
+    late Future<http.Response> Function(http.Request request) answer;
+    File state() =>
+        File('${noBackup.path}/supabase_app_distribution_check_in.json');
+    Map<String, Object?> saved() =>
+        jsonDecode(state().readAsStringSync()) as Map<String, Object?>;
+    Map<String, Object?> body(int i) =>
+        jsonDecode(sent[i].body) as Map<String, Object?>;
+
+    setUp(() {
+      sent = [];
+      answer = (_) async => http.Response('', 204);
+      sdk = 34;
+    });
+
+    SupabaseClient recording() => SupabaseClient(
+      'https://abc.supabase.co',
+      'key',
+      httpClient: MockClient((request) async {
+        sent.add(request);
+        final response = await answer(request);
+        // With its request, as a real one: postgrest reads it.
+        return http.Response(
+          response.body,
+          response.statusCode,
+          request: request,
+        );
+      }),
+    );
+    SupabaseAppDistribution distribution() =>
+        SupabaseAppDistribution(recording(), reportCheckIns: true);
+
+    // A check that finds build 8 in latest.json.
+    Future<ReleaseManifest?> check(SupabaseAppDistribution d) =>
+        http.runWithClient(
+          d.checkForUpdate,
+          () => MockClient(
+            (request) async => request.url.path.endsWith('/latest.json')
+                ? http.Response(_release().encode(), 200)
+                : http.Response(
+                    '{"statusCode":"404","error":"not_found"}',
+                    400,
+                  ),
+          ),
+        );
+
+    // Check-ins are never awaited, and write real files.
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 500 && !done(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(done(), isTrue);
+    }
+
+    // Until the [n]th check-in is sent, and noted as sent.
+    Future<void> settled(int n) => until(() {
+      try {
+        return sent.length == n &&
+            mapEquals(
+              jsonDecode(saved()['sent']! as String) as Map<String, Object?>,
+              body(n - 1),
+            );
+      } on Object {
+        return false; // Not written yet, or being written.
+      }
+    });
+
+    // As if the last call were an hour old.
+    void age() => state().writeAsStringSync(
+      jsonEncode({
+        ...saved(),
+        'at': DateTime.now()
+            .subtract(const Duration(minutes: 61))
+            .millisecondsSinceEpoch,
+      }),
+    );
+
+    const mismatch = UpdateException(UpdateFailure.signatureMismatch, 'x');
+
+    test('the SQL takes every UpdateFailure, and no other name', () {
+      // A name the SQL lacks would make every check-in of a failed device
+      // fail, and the device vanish from `status` when it matters most.
+      final sql = File('supabase/app_distribution.sql').readAsStringSync();
+      final list = RegExp(r'p_failure not in \(([^)]*)\)').firstMatch(sql)!;
+      expect(RegExp(r"'(\w+)'").allMatches(list[1]!).map((m) => m[1]).toSet(), {
+        for (final failure in UpdateFailure.values) failure.name,
+      });
+    });
+
+    test('are off by default', () async {
+      final d = SupabaseAppDistribution(recording());
+      expect((await check(d))?.build, 8);
+      reportFailure(d, _release(build: 9), mismatch);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(sent, isEmpty);
+      expect(state().existsSync(), isFalse);
+    });
+
+    test('go after a check and after a failure, once an hour unless what '
+        'they say changed', () async {
+      // Cut short by a kill: started over.
+      state().writeAsStringSync('{"at": 1');
+      final d = distribution();
+      expect((await check(d))?.build, 8);
+      await settled(1);
+      expect(
+        sent.single.url.toString(),
+        'https://abc.supabase.co/rest/v1/rpc/app_distribution_check_in',
+      );
+      final id = File(
+        '${noBackup.path}/supabase_app_distribution_install_id',
+      ).readAsStringSync();
+      expect(id, matches(RegExp(r'^[0-9a-f]{32}$')));
+      expect(body(0), {
+        'p_install_id': id,
+        'p_folder': 'com.example.app',
+        'p_build': 7,
+        'p_semver': '1.0.0',
+        'p_android_sdk': 34,
+        'p_failure': null,
+        'p_failure_build': null,
+      });
+
+      // The same again within the hour is not sent; a failure is, after it.
+      await check(d);
+      reportFailure(d, _release(build: 9), mismatch);
+      await settled(2);
+      expect(body(1), {
+        ...body(0),
+        'p_failure': 'signatureMismatch',
+        'p_failure_build': 9,
+      });
+
+      // An hour later the same goes again, failure included.
+      age();
+      await check(d);
+      await settled(3);
+      expect(body(2), body(1));
+
+      // Updated to build 9: a new build is sent at once, and the failure is
+      // over.
+      installed = 9;
+      expect(await check(distribution()), isNull);
+      await settled(4);
+      expect(body(3), {...body(0), 'p_build': 9});
+    });
+
+    test('never hold up or break a check; after a failed call, wait for the '
+        'next hour, keeping the failure', () async {
+      final never = Completer<http.Response>();
+      answer = (_) => never.future;
+      expect(
+        (await check(
+          distribution(),
+        ).timeout(const Duration(seconds: 5)))?.build,
+        8,
+      );
+      await until(() => sent.length == 1);
+
+      // Refused for good (a full table), a proxy's page, no connection.
+      final failing = <Future<http.Response> Function(http.Request)>[
+        (_) async => http.Response('{"code":"54000","message":"full"}', 400),
+        (_) async => http.Response('<html>Bad gateway</html>', 502),
+        (_) async => throw http.ClientException('offline'),
+      ];
+      for (final (i, fail) in failing.indexed) {
+        answer = fail;
+        age();
+        expect((await check(distribution()))?.build, 8, reason: '$i');
+        await until(() => sent.length == 2 + i);
+      }
+      final d = distribution();
+      reportFailure(d, _release(build: 9), mismatch);
+      await until(() => sent.length == 5);
+      expect(body(4), containsPair('p_failure', 'signatureMismatch'));
+
+      // Within the hour of that attempt, nothing goes, even once it would
+      // get through.
+      await check(d);
+      answer = (_) async => http.Response('', 204);
+      await check(distribution());
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(sent, hasLength(5));
+      age();
+      await check(distribution());
+      await settled(6);
+      expect(body(5), body(4));
+      never.complete(http.Response('', 204));
+    });
+
+    test('a test double without them, as apps write, is left alone', () {
+      final fake = _NoCheckIns();
+      expect(() => reportFailure(fake, _release(), mismatch), returnsNormally);
+    });
+  });
+}
+
+// Like an app's own test double: everything it lacks throws.
+class _NoCheckIns implements SupabaseAppDistribution {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 // Cuts short every write to a file in [dir], as a kill or a full disk does:

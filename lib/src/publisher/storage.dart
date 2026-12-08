@@ -405,6 +405,58 @@ class Storage {
         }
       });
 
+  /// The fleet view of [folder]: its devices of the last 30 days, counted
+  /// per build, whether they checked in within 7 days, and their last failed
+  /// update; `null` when the SQL setup has no fleet view.
+  ///
+  /// shortcut: one request, so a project's "Max rows" (1000 by default) cuts
+  /// a folder with that many combinations of build and failure; page it if
+  /// one ever comes close.
+  Future<
+    List<
+      ({
+        int build,
+        String? semver,
+        bool recent,
+        String? failure,
+        int? failureBuild,
+        int devices,
+      })
+    >?
+  >
+  fleet(String folder) => _net('reading the fleet view', retry: true, () async {
+    final uri = Uri.parse('$url/rest/v1/app_distribution_fleet').replace(
+      queryParameters: {
+        'select':
+            'build,semver,seen_in_7_days,last_failure,last_failure_build,'
+            'devices',
+        'folder': 'eq.$folder',
+      },
+    );
+    final response = await _open('GET', uri, _auth);
+    final body = await _read(response);
+    if (response.statusCode == 404) return null;
+    if (response.statusCode != 200) {
+      throw PublishException(
+        'Could not read the fleet view (HTTP ${response.statusCode}).\n'
+        '${cut(body)}',
+      );
+    }
+    return _decode(body, (json) {
+      return [
+        for (final row in (json as List<Object?>).cast<Map<String, Object?>>())
+          (
+            build: row['build']! as int,
+            semver: row['semver'] as String?,
+            recent: row['seen_in_7_days']! as bool,
+            failure: row['last_failure'] as String?,
+            failureBuild: row['last_failure_build'] as int?,
+            devices: row['devices']! as int,
+          ),
+      ];
+    });
+  });
+
   /// Whether the bucket is public, or `null` when it does not exist.
   Future<bool?> bucketIsPublic() =>
       _net('reading bucket $bucket', retry: true, () async {
