@@ -245,7 +245,9 @@ progress glide from one value to the next instead of jumping. `slide` keeps
 the banner's shadow; `size` clips the banner while it grows, shadow included.
 
 When the system asks to remove animations (Android's "Remove animations",
-`MediaQuery.disableAnimations`), nothing moves.
+`MediaQuery.disableAnimations`), nothing moves: the bar or ring of an
+unknown progress (installing, or a download of unknown size) stands still,
+drawn full.
 
 ### Dark mode
 
@@ -266,7 +268,8 @@ running download goes on.
   The pill reads in full ("Version 1.4.0 is available (31.1 MB)", then
   "Update"), and the compact version says whether its notes are open.
 - **Large text.** At 200% the compact line wraps to two lines instead of
-  cutting its buttons off.
+  cutting its buttons off, and a failure shows at most three lines of its
+  text, so "Try again" stays on screen; screen readers read it in full.
 
 ### Styling or your own UI
 

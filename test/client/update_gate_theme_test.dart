@@ -50,6 +50,13 @@ ThemeData _theme(WidgetTester tester) =>
 TextStyle _defaultStyle(WidgetTester tester, Finder text) =>
     DefaultTextStyle.of(tester.element(text)).style;
 
+/// How many times screen readers read [text], in a node of its own or merged
+/// into another.
+int _reads(String text) {
+  final nodes = find.semantics.byPredicate((n) => n.label.contains(text));
+  return nodes.evaluate().expand((n) => text.allMatches(n.label)).length;
+}
+
 void main() {
   group('precedence', () {
     testWidgets('without a theme, the defaults come from ThemeData', (
@@ -257,6 +264,30 @@ void main() {
     }
   });
 
+  testWidgets('every layout announces the progress once', (tester) async {
+    final handle = tester.ensureSemantics();
+    for (final required in [false, true]) {
+      for (final layout in UpdateBannerLayout.values) {
+        final fake = await _pump(
+          tester,
+          release: fakeRelease(minSupportedBuild: required ? 8 : null),
+          theme: UpdateGateTheme(layout: layout),
+        );
+        await tester.tap(find.text('Update'));
+        await tester.pump();
+        fake.onProgress!(50, 100);
+        await tester.pump();
+        expect(
+          _reads('Downloading the update… 50%'),
+          1,
+          reason: '${layout.name}, required: $required',
+        );
+        await tester.pumpWidget(const SizedBox());
+      }
+    }
+    handle.dispose();
+  });
+
   group('animations', () {
     testWidgets('the banner slides in and out with the duration and curve', (
       tester,
@@ -414,6 +445,27 @@ void main() {
       await tester.tap(find.text('Not now'));
       await tester.pump();
       expect(_title, findsNothing);
+    });
+
+    testWidgets('without animations an unknown progress stands still', (
+      tester,
+    ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      for (final layout in UpdateBannerLayout.values) {
+        final fake = await _pump(
+          tester,
+          theme: UpdateGateTheme(layout: layout),
+        );
+        // A download of unknown size, then the install: both settle.
+        await tester.tap(find.text('Update'));
+        await tester.pumpAndSettle();
+        fake.downloading.complete(File('update.apk'));
+        await tester.pumpAndSettle();
+        expect(fake.installs, 1, reason: layout.name);
+        await tester.pumpWidget(const SizedBox());
+      }
     });
   });
 
@@ -765,6 +817,47 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(SingleChildScrollView), findsOneWidget);
     expect(tester.getSize(find.byType(Scaffold)).height, greaterThan(200));
+  });
+
+  testWidgets('a long failure at 200% text keeps the buttons on screen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAllTestValues);
+    final handle = tester.ensureSemantics();
+    // An http error with the APK's whole link, on a bad connection.
+    final error = UpdateException(
+      UpdateFailure.network,
+      'Connection closed while receiving data, uri = '
+      'https://cdn.example.com/${'a' * 240}.apk',
+    );
+
+    for (final layout in [
+      UpdateBannerLayout.standard,
+      UpdateBannerLayout.compact,
+    ]) {
+      final fake = await _pump(tester, theme: UpdateGateTheme(layout: layout));
+      await tester.tap(find.text('Update'));
+      await tester.pump();
+      fake.downloading.completeError(error);
+      await tester.pump();
+      await tester.pump();
+      expect(tester.takeException(), isNull, reason: layout.name);
+      for (final button in ['Try again', 'Not now']) {
+        expect(
+          find.bySemanticsLabel(button).hitTestable(),
+          findsOneWidget,
+          reason: '${layout.name}: $button',
+        );
+      }
+      // Cut short on screen, read out in full.
+      expect(_reads(error.message), 1, reason: layout.name);
+      await tester.pumpWidget(const SizedBox());
+    }
+    handle.dispose();
   });
 
   testWidgets('the compact version and the pill\'s percent are texts', (
