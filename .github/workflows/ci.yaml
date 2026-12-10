@@ -134,7 +134,8 @@ jobs:
       # `?: return null` in an expression body that way). So an app from this
       # Flutter's own template, its Kotlin set back to 2.2.20, compiles the
       # plugin, and the compiler it used is checked too: a template naming
-      # Kotlin another way must fail here, not pass on its own version.
+      # Kotlin another way, or a newer compiler winning the resolution
+      # (`2.2.20 -> 2.4.0`), must fail here, not pass on another version.
       - name: Compile the plugin with Kotlin 2.2.20
         run: |
           app="$RUNNER_TEMP/kotlin_floor"
@@ -147,7 +148,7 @@ jobs:
           cd android
           ./gradlew --no-daemon :supabase_app_distribution:compileDebugKotlin
           ./gradlew --no-daemon :supabase_app_distribution:dependencies --configuration kotlinCompilerClasspath \
-            | grep -F 'kotlin-compiler-embeddable:2.2.20'
+            | grep -F 'kotlin-compiler-embeddable:2.2.20' | grep -v -- '->'
 
   pana:
     name: pana
