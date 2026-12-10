@@ -106,6 +106,7 @@ class SupabaseAppDistributionPlugin :
                 call.argument<String>("path"),
                 call.argument<Boolean>("silentOnly") == true,
                 call.argument<Boolean>("background") == true,
+                call.argument<Boolean>("ignoreForegroundService") == true,
                 result,
             )
             "isNetworkMetered" -> result.success(isNetworkMetered())
@@ -251,7 +252,13 @@ class SupabaseAppDistributionPlugin :
         return true
     }
 
-    private fun install(path: String?, silentOnly: Boolean, background: Boolean, result: MethodChannel.Result) {
+    private fun install(
+        path: String?,
+        silentOnly: Boolean,
+        background: Boolean,
+        ignoreForegroundService: Boolean,
+        result: MethodChannel.Result,
+    ) {
         val apk = path?.let(::File)
         if (apk == null || !apk.isFile) {
             result.error("NO_FILE", "There is no APK at $path.", null)
@@ -265,7 +272,7 @@ class SupabaseAppDistributionPlugin :
         UpdateReceiver.statusListener = statusListener
         worker.execute {
             try {
-                commit(apk, silentOnly, background)
+                commit(apk, silentOnly, background, ignoreForegroundService)
             } catch (e: Exception) {
                 val code = if (e is AppInUse) "IN_USE" else "SESSION_FAILED"
                 main.post { finishInstall(code, e.message ?: e.toString()) }
@@ -273,7 +280,7 @@ class SupabaseAppDistributionPlugin :
         }
     }
 
-    private fun commit(apk: File, silentOnly: Boolean, background: Boolean) {
+    private fun commit(apk: File, silentOnly: Boolean, background: Boolean, ignoreForegroundService: Boolean) {
         val installer = context.packageManager.packageInstaller
         // The statuses of the sessions dropped below must not answer this call.
         sessionId = NO_SESSION
@@ -313,7 +320,7 @@ class SupabaseAppDistributionPlugin :
                 )
                 // installInBackground: nobody asked for this update, so it
                 // never ends the app in use.
-                if (background && inUse()) throw AppInUse()
+                if (background && inUse(ignoreForegroundService)) throw AppInUse()
                 // Before the commit: a silent update kills the process, there is no after.
                 if (reopensAfter(silentOnly, importance())) {
                     UpdateReceiver.markReopen(context, id)
@@ -332,10 +339,10 @@ class SupabaseAppDistributionPlugin :
     }
 
     // A screen of the app open, even stopped or behind a screen that is off,
-    // or the process visible or running a foreground service. Checked last
-    // thing before the commit: copying the APK takes seconds.
-    private fun inUse(): Boolean =
-        attachedActivities > 0 || importance() <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+    // or the process in use by its importance. Checked last thing before the
+    // commit: copying the APK takes seconds.
+    private fun inUse(ignoreForegroundService: Boolean): Boolean =
+        attachedActivities > 0 || inUseAt(importance(), ignoreForegroundService)
 
     private fun importance(): Int =
         ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance
@@ -448,6 +455,13 @@ class SupabaseAppDistributionPlugin :
 }
 
 private class AppInUse : Exception("The app is in use; the update waits for it to close.")
+
+// Whether a process of this importance is in use: visible, or running a
+// foreground service, unless the app says its service runs all day (a push
+// connection, say) and starts again after an update.
+internal fun inUseAt(importance: Int, ignoreForegroundService: Boolean): Boolean =
+    importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE &&
+        !(ignoreForegroundService && importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE)
 
 // Whether the app opens again after this update. Not after one nobody tapped
 // (autoUpdate, installInBackground) while the app was off screen: it would

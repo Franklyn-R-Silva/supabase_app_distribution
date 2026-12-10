@@ -1418,13 +1418,20 @@ void main() {
   group('installInBackground', () {
     // The background download recipe of docs/in-app-updates.md, with the
     // line that installs, or without it as before.
-    Future<bool> job({bool andInstall = true}) => http.runWithClient(
+    Future<bool> job({
+      bool andInstall = true,
+      bool ignoreForegroundService = false,
+    }) => http.runWithClient(
       () async {
         final updates = SupabaseAppDistribution(supabase);
         final release = await updates.checkForUpdate();
         if (release == null) return false;
         final apk = await updates.download(release);
-        return andInstall && await updates.installInBackground(apk);
+        return andInstall &&
+            await updates.installInBackground(
+              apk,
+              ignoreForegroundService: ignoreForegroundService,
+            );
       },
       () => MockClient(
         (request) async => request.url.toString() == _apkUrl
@@ -1453,6 +1460,19 @@ void main() {
         ]);
       },
     );
+
+    test('ignoreForegroundService reaches the plugin, only when set', () async {
+      silent = true;
+      expect(await job(ignoreForegroundService: true), isTrue);
+      expect(installs(), [
+        {
+          'path': '${cache.path}/supabase_app_distribution.apk',
+          'silentOnly': true,
+          'background': true,
+          'ignoreForegroundService': true,
+        },
+      ]);
+    });
 
     test('keeps the APK when Android would ask or the app is in use', () async {
       expect(await job(), isFalse);

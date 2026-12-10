@@ -778,6 +778,19 @@ if (release != null) {
   is off, and while the app runs a foreground service; it returns `false`
   then too. An app that stays open updates as before: with a tap, or with
   `autoUpdate` after a check.
+- **A foreground service that never stops.** An app whose foreground service
+  runs all day, such as a push connection, would never count as closed, and
+  never update this way. `ignoreForegroundService: true` stops counting it:
+
+  ```dart
+  await updates.installInBackground(apk, ignoreForegroundService: true);
+  ```
+
+  The update then ends the service with the app. Turn it on only for a
+  service that starts again by itself after an update (on
+  `MY_PACKAGE_REPLACED`), as a push library's does, and whose work can stop
+  for the seconds the update takes. An open screen still counts. Off by
+  default.
 - **Nothing pops up.** Android ends the process to replace the app, so
   `installInBackground` does not return, and the job ends with it. The app
   is not reopened and no "tap to open" notification is posted, even with
