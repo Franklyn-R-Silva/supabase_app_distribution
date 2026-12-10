@@ -147,7 +147,11 @@ runApp(MaterialApp(
 foreground, and every `checkEvery` if set, for an app that stays open all day;
 with `listenForReleases`, also soon after a publish, over Supabase Realtime.
 An optional update shows a banner with "Update" and "Not now". A
-required one replaces the app with a screen that cannot be dismissed. To
+required one replaces the app with a screen that cannot be dismissed. For a
+fleet of company phones, `autoUpdate: AutoUpdate.unmetered` starts the update
+without a tap on Wi-Fi, and a required one on any network; it installs by
+itself only when Android will not ask to confirm, and otherwise waits for
+"Install". To
 restyle them, add an `UpdateGateTheme`; to draw your own UI, pass
 `bannerBuilder` and `requiredBuilder`.
 → [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md)

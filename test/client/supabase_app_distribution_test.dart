@@ -11,7 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase/supabase.dart';
 import 'package:supabase_app_distribution/src/supabase_app_distribution.dart'
-    show lockHeartbeat, reportFailure;
+    show NeedsConfirmation, installSilently, lockHeartbeat, reportFailure;
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 
 const _channel = MethodChannel('supabase_app_distribution');
@@ -1262,6 +1262,23 @@ void main() {
       expect(calls.single.method, 'install');
       expect(calls.single.arguments, {'path': '/cache/update.apk'});
     });
+
+    test(
+      'an automatic install asks the plugin to drop a confirmation',
+      () async {
+        await installSilently(distribution, File('/cache/update.apk'));
+        expect(calls.single.arguments, {
+          'path': '/cache/update.apk',
+          'silentOnly': true,
+        });
+
+        onInstall = (_) => throw PlatformException(code: 'NEEDS_CONFIRMATION');
+        await expectLater(
+          installSilently(distribution, File('/a.apk')),
+          throwsA(isA<NeedsConfirmation>()),
+        );
+      },
+    );
 
     test('tells a signature mismatch from other failures', () async {
       onInstall = (_) => throw PlatformException(

@@ -120,6 +120,20 @@ class UpdateTexts {
       e is UpdateException ? e.message : 'The update failed. Try again.';
 }
 
+/// When [UpdateGate] starts an update without a tap on "Update"; see
+/// [UpdateGate.autoUpdate].
+enum AutoUpdate {
+  /// Never: the user starts every update.
+  off,
+
+  /// On an unmetered network, such as Wi-Fi; on a metered one, such as mobile
+  /// data, an optional update waits for "Update".
+  unmetered,
+
+  /// On any network.
+  always,
+}
+
 /// Checks for updates and shows them, with no other code in the app.
 ///
 /// Put it in `MaterialApp.builder` so it covers every route:
@@ -147,6 +161,7 @@ class UpdateGate extends StatefulWidget {
     this.theme,
     this.checkEvery,
     this.listenForReleases = false,
+    this.autoUpdate = AutoUpdate.off,
   });
 
   /// Where the releases come from.
@@ -232,6 +247,28 @@ class UpdateGate extends StatefulWidget {
   /// `latest.json`.
   final bool listenForReleases;
 
+  /// Whether the gate starts an update by itself after a check, instead of
+  /// waiting for "Update"; [AutoUpdate.off] (the default) always waits.
+  ///
+  /// With [AutoUpdate.unmetered], an optional update starts on an unmetered
+  /// network, such as Wi-Fi, and waits for "Update" on a metered one, such as
+  /// mobile data; with [AutoUpdate.always], on any network. A required update
+  /// starts on any network with either.
+  ///
+  /// It installs by itself only when Android will not ask to confirm (silent
+  /// updates: Android 12+ with "Install unknown apps" allowed), since a
+  /// confirmation nobody asked for looks like a scam. Otherwise it only
+  /// downloads, and the banner or the required screen says the update is
+  /// ready and waits for "Install"; when Android asks after all, the gate
+  /// drops that install and waits the same way. The banner shows the
+  /// progress either way.
+  ///
+  /// A network failure stays quiet, as a failed check does, and the next check
+  /// tries again. Any other failure of an automatic update, or an install that
+  /// comes back, is shown and not started again by itself for that build until
+  /// the app restarts; nor is an update hidden with "Not now".
+  final AutoUpdate autoUpdate;
+
   @override
   State<UpdateGate> createState() => _UpdateGateState();
 }
@@ -314,6 +351,9 @@ class _UpdateGateState extends State<UpdateGate> {
   // The next check of checkEvery, if any.
   Timer? _timer;
 
+  // The build autoUpdate already started: not again by itself until a restart.
+  int? _autoStarted;
+
   // The release notices listened to, and the check a notice is waiting for.
   StreamSubscription<void>? _notices;
   Timer? _noticeCheck;
@@ -364,7 +404,30 @@ class _UpdateGateState extends State<UpdateGate> {
   Future<void> _check() => _checking ??= _run().whenComplete(() {
     _checking = null;
     _schedule();
+    // Not awaited: the check ends here, not with the update.
+    unawaited(_auto());
   });
+
+  // autoUpdate, after each check.
+  Future<void> _auto() async {
+    final release = _release;
+    if (!mounted ||
+        widget.autoUpdate == AutoUpdate.off ||
+        release == null ||
+        _inProgress ||
+        _autoStarted == release.build) {
+      return;
+    }
+    if (!_required &&
+        widget.autoUpdate == AutoUpdate.unmetered &&
+        await isNetworkMetered()) {
+      return;
+    }
+    final silent = await canUpdateSilently();
+    // Not silent, it waits for "Install", which a ready APK already does.
+    if ((!silent && _downloaded) || !mounted) return;
+    await _update(auto: true, install: silent);
+  }
 
   // After every check, so the interval counts from the end of the last one.
   void _schedule() {
@@ -441,7 +504,9 @@ class _UpdateGateState extends State<UpdateGate> {
     }
   }
 
-  Future<void> _update() async {
+  // [auto]: started by autoUpdate; without [install], it stops once the APK
+  // is downloaded and waits for "Install".
+  Future<void> _update({bool auto = false, bool install = true}) async {
     // The ready APK may have been replaced since, say by a background job with
     // a newer release's: check again rather than download the old one in full.
     final shown = _release;
@@ -465,6 +530,7 @@ class _UpdateGateState extends State<UpdateGate> {
         (!_required && _dismissedBuild == release.build)) {
       return;
     }
+    if (auto) _autoStarted = release.build;
     setState(() {
       // download() then only verifies the APK it already has.
       _step = _downloaded ? UpdateStep.installing : UpdateStep.downloading;
@@ -473,12 +539,37 @@ class _UpdateGateState extends State<UpdateGate> {
     try {
       final d = widget.distribution;
       final apk = await d.download(release, onProgress: _onProgress);
+      if (!install) {
+        if (mounted) {
+          setState(() {
+            _step = UpdateStep.idle;
+            _downloaded = true;
+          });
+        }
+        return;
+      }
       if (mounted) setState(() => _step = UpdateStep.installing);
-      await d.install(apk);
+      await (auto ? installSilently(d, apk) : d.install(apk));
       // Back here: Android shows its own confirmation (a silent update ends
       // the process instead). Offer the button again in case it is cancelled.
       if (mounted) setState(() => _step = UpdateStep.idle);
+    } on NeedsConfirmation {
+      // Android would have asked after all: its confirmation waits for a tap.
+      if (mounted) {
+        setState(() {
+          _step = UpdateStep.idle;
+          _downloaded = true;
+        });
+      }
     } on Object catch (e) {
+      // Without signal, as a failed check: quiet, and tried again on the next
+      // one. Nothing else fixes itself, and a loop of failures (a download
+      // in full each time, for a wrong SHA-256) teaches people to ignore them.
+      if (auto && e is UpdateException && e.failure == UpdateFailure.network) {
+        _autoStarted = null;
+        if (mounted) setState(() => _step = UpdateStep.idle);
+        return;
+      }
       reportFailure(widget.distribution, release, e);
       if (mounted) {
         setState(() {

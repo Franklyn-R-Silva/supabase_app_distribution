@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -52,6 +53,9 @@ class SupabaseAppDistributionPlugin :
     private var pendingSettings: MethodChannel.Result? = null
     private var pendingReopen: MethodChannel.Result? = null
     private var pendingInstall: MethodChannel.Result? = null
+
+    // UpdateGate.autoUpdate's install: a confirmation is dropped, not shown.
+    private var silentOnly = false
     private val statusListener: (Intent) -> Unit = { onInstallStatus(it) }
 
     // Set on the worker thread, read on the main thread.
@@ -98,7 +102,9 @@ class SupabaseAppDistributionPlugin :
             "openInstallSettings" -> openInstallSettings(result)
             "canReopenAfterUpdate" -> result.success(canReopenAfterUpdate())
             "openReopenSettings" -> openReopenSettings(result)
-            "install" -> install(call.argument<String>("path"), result)
+            "install" -> install(call.argument<String>("path"), call.argument<Boolean>("silentOnly") == true, result)
+            "isNetworkMetered" -> result.success(isNetworkMetered())
+            "canUpdateSilently" -> result.success(canUpdateSilently())
             else -> result.notImplemented()
         }
     }
@@ -161,6 +167,31 @@ class SupabaseAppDistributionPlugin :
         }
     }
 
+    // Metered too with no network, or when it cannot tell: asking costs a tap,
+    // guessing wrong costs someone's data plan.
+    private fun isNetworkMetered(): Boolean = runCatching {
+        (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
+    }.getOrDefault(true)
+
+    // The conditions of the class comment the app can see; the signing key is
+    // the publisher's to keep. The installed targetSdk stands for the update's.
+    // Only a pre-filter: a wrong guess ends in NEEDS_CONFIRMATION, not a dialog.
+    private fun canUpdateSilently(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            canRequestInstalls() &&
+            declares(Manifest.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION) &&
+            context.applicationInfo.targetSdkVersion >= silentTargetSdkFloor()
+
+    // SessionParams.setRequireUserAction: 29 on Android 12, 30 on 13, 31 on
+    // 14, then two below the release (33 on 15, 34 on 16, 35 on 17).
+    // shortcut: assumes Android 18+ keeps that step; check each new release.
+    private fun silentTargetSdkFloor(): Int = when (val sdk = Build.VERSION.SDK_INT) {
+        Build.VERSION_CODES.S, Build.VERSION_CODES.S_V2 -> 29
+        Build.VERSION_CODES.TIRAMISU -> 30
+        Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> 31
+        else -> sdk - 2
+    }
+
     // Android 10+ only: below it an app may open itself from the background.
     // An undeclared permission shows a greyed-out switch, and Android Go has
     // no such setting: never send the user there.
@@ -215,7 +246,7 @@ class SupabaseAppDistributionPlugin :
         return true
     }
 
-    private fun install(path: String?, result: MethodChannel.Result) {
+    private fun install(path: String?, silentOnly: Boolean, result: MethodChannel.Result) {
         val apk = path?.let(::File)
         if (apk == null || !apk.isFile) {
             result.error("NO_FILE", "There is no APK at $path.", null)
@@ -225,6 +256,7 @@ class SupabaseAppDistributionPlugin :
         // answered now instead of being orphaned.
         finishInstall("REPLACED", "Another installation started before this one finished.")
         pendingInstall = result
+        this.silentOnly = silentOnly
         UpdateReceiver.statusListener = statusListener
         worker.execute {
             try {
@@ -294,6 +326,14 @@ class SupabaseAppDistributionPlugin :
             // A silent-update condition is missing (always before Android 12):
             // the system hands back its confirmation screen to show.
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                // A confirmation no tap asked for looks like a scam: the app
+                // offers "Install" instead, and that tap installs again.
+                if (silentOnly) {
+                    runCatching { context.packageManager.packageInstaller.abandonSession(id) }
+                    UpdateReceiver.clearReopen(context)
+                    finishInstall("NEEDS_CONFIRMATION", "Android asked to confirm the update.")
+                    return
+                }
                 val confirm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                 } else {

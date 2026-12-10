@@ -195,6 +195,58 @@ failures to screen readers, and reflows with large text. To change its look,
 see [Styling the built-in UI](#styling-the-built-in-ui); to draw your own, see
 [Your own UI](#your-own-ui).
 
+### Updating by itself
+
+By default every update waits for a tap on "Update", the required screen's
+included. For a fleet of company phones, `autoUpdate` starts it after the
+check instead:
+
+```dart
+builder: (context, child) => UpdateGate(
+  distribution: updates,
+  autoUpdate: AutoUpdate.unmetered,
+  child: child!,
+),
+```
+
+| `autoUpdate` | Optional update | Required update |
+|---|---|---|
+| `AutoUpdate.off` (default) | waits for "Update" | waits for "Update" |
+| `AutoUpdate.unmetered` | starts on an unmetered network (Wi-Fi); waits for "Update" on a metered one (mobile data) | starts on any network |
+| `AutoUpdate.always` | starts on any network | starts on any network |
+
+A required update starts on mobile data too: it blocks the app anyway, and
+the only way out is to download it.
+
+- **It installs by itself only when the update is silent.** When Android is
+  going to ask to confirm (see [Silent updates](#silent-updates): before
+  Android 12, without "Install unknown apps", or with the permission
+  removed), the gate only downloads the APK; the banner, or the required
+  screen, then says it is ready to install and waits for "Install". A system
+  confirmation that opens with no tap looks like a scam, and people refuse
+  it. The gate's guess is only a first filter: when Android asks to confirm
+  after all (a newer Android raising the `targetSdk` floor, say), the
+  plugin drops that install instead of showing the confirmation, and the
+  gate waits for "Install" the same way. The banner shows the download's
+  progress either way.
+- **The network.** Android says whether the active network is metered
+  (`ConnectivityManager.isActiveNetworkMetered`): a Wi-Fi hotspot marked as
+  metered counts as mobile data, and no network, or an answer the gate cannot
+  get, counts as metered. So does Wi-Fi under a VPN app that targets Android
+  10+ and does not call `VpnService.Builder.setMetered(false)`, which Android
+  then treats as metered: with an always-on VPN, `AutoUpdate.unmetered`
+  never starts an optional update by itself, and `AutoUpdate.always` does.
+- **No loops.** A lost connection fails quietly, as a failed check does: the
+  banner or the required screen shows "Update", and the next check tries
+  again. Any other failure of an automatic update (shown with "Try again"),
+  or an install that comes back, is not started again by itself for that
+  build until the app restarts: the button still works. "Not now" stops it
+  for that build until the next start too. A newer build starts by itself
+  again.
+- A silent update closes the app to replace it; see
+  [Reopening after the update](#reopening-after-the-update) to have it open
+  again by itself.
+
 ### Texts
 
 Every text of the built-in UI has an English default and can be replaced,
@@ -471,7 +523,9 @@ The gate still:
 - shows the required screen in place of the app's navigator, so Back leaves
   the app instead of entering it;
 - checks at start, on every resume, after `checkEvery` and after a release
-  notice (`listenForReleases`), never two at a time.
+  notice (`listenForReleases`), never two at a time;
+- starts the update by itself with [`autoUpdate`](#updating-by-itself),
+  reporting it through `UpdateState` as after a tap.
 
 What the builders own:
 
@@ -725,6 +779,8 @@ The plugin's manifest is merged into the app's:
 - `INTERNET`;
 - `REQUEST_INSTALL_PACKAGES`, to start an installation;
 - `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, for silent updates (below);
+- `ACCESS_NETWORK_STATE`, so that [`autoUpdate`](#updating-by-itself) knows
+  whether the network is metered; a normal permission, granted at install;
 - a non-exported receiver for the installer's status and for
   `MY_PACKAGE_REPLACED`, to reopen the app after its update.
 
@@ -741,8 +797,16 @@ still works:
 - the user allowed **Install unknown apps** for this app;
 - the app declares `UPDATE_PACKAGES_WITHOUT_USER_ACTION` (the plugin does);
 - the app's `targetSdk` is recent enough (the floor rises with each Android
-  release: 34+ on Android 16);
+  release: 29+ on Android 12, 30+ on 13, 31+ on 14, 33+ on 15, 34+ on 16,
+  35+ on 17);
 - the new APK is signed with the same key.
+
+[`autoUpdate`](#updating-by-itself) checks the first three before installing
+by itself (it assumes the floor stays two below the release after Android
+17, and takes the installed app's `targetSdk` for the update's); the
+publisher keeps the fourth. When one is missing it only downloads and waits
+for "Install", and when Android asks to confirm anyway, the plugin drops
+that install rather than show the confirmation unasked.
 
 "Install unknown apps" can only be granted by the user, or when provisioning
 the device:
