@@ -99,7 +99,8 @@ jobs:
   min-flutter:
     name: min Flutter (3.44.0)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The Kotlin floor's Gradle build below starts cold.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,6 +127,27 @@ jobs:
 
       - name: Run tests
         run: flutter test
+
+      # The oldest Kotlin an app can pin without a Flutter warning: 3.44 warns
+      # below 2.2.20. Every other job builds Android with the newest Kotlin,
+      # which accepts code an older compiler refuses (a sibling package shipped
+      # `?: return null` in an expression body that way). So an app from this
+      # Flutter's own template, its Kotlin set back to 2.2.20, compiles the
+      # plugin, and the compiler it used is checked too: a template naming
+      # Kotlin another way must fail here, not pass on its own version.
+      - name: Compile the plugin with Kotlin 2.2.20
+        run: |
+          app="$RUNNER_TEMP/kotlin_floor"
+          flutter create --platforms android --project-name kotlin_floor "$app"
+          cd "$app"
+          flutter pub add "supabase_app_distribution:{path: $GITHUB_WORKSPACE}"
+          sed -i -E 's/(id\("org\.jetbrains\.kotlin\.android"\) version ")[^"]*"/\12.2.20"/' android/settings.gradle.kts
+          grep -F 'id("org.jetbrains.kotlin.android") version "2.2.20"' android/settings.gradle.kts
+          flutter build apk --config-only
+          cd android
+          ./gradlew --no-daemon :supabase_app_distribution:compileDebugKotlin
+          ./gradlew --no-daemon :supabase_app_distribution:dependencies --configuration kotlinCompilerClasspath \
+            | grep -F 'kotlin-compiler-embeddable:2.2.20'
 
   pana:
     name: pana
