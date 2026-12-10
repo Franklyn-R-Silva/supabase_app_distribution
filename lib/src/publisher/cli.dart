@@ -39,6 +39,7 @@ const _options = {
   '--rollout',
   '--channel',
   '--from',
+  '--to',
 };
 
 // What each command takes besides --help and --bucket.
@@ -50,6 +51,7 @@ const _commands = {
   'rollout': {'--dry-run', '--rollout', '--no-notify'},
   'promote': {'--dry-run', '--no-notify', '--from'},
   'halt': {'--dry-run'},
+  'rollback': {'--dry-run', '--to', '--no-notify'},
   'status': <String>{},
 };
 
@@ -80,6 +82,12 @@ Usage, from the root of the Flutter app:
   dart run supabase_app_distribution halt [--dry-run]
                                                  stop it; devices that
                                                  installed it keep it
+  dart run supabase_app_distribution rollback [--to <build>] [--dry-run]
+                                                 point latest.json back at an
+                                                 earlier build (default: the
+                                                 one right below); devices
+                                                 that installed the newer one
+                                                 keep it
   dart run supabase_app_distribution status      which build the devices run
                                                  and which updates failed
                                                  (apps with reportCheckIns)
@@ -108,10 +116,11 @@ Options:
   --split-per-abi          Build and publish one APK per ABI; each device
                            downloads only its own.
   --no-notify              Send no Realtime notice to the apps that listen
-                           for releases (a publish, rollout and promote send
-                           one).
+                           for releases (a publish, rollout, promote and
+                           rollback send one).
   --keep <n>               prune: how many of the newest builds stay (2 or
                            more).
+  --to <build>             rollback: the build latest.json goes back to.
   --yes                    prune: delete without asking.
   -h, --help               This help.
 
@@ -190,6 +199,10 @@ parseArguments(List<String> args) {
     if (options.containsKey('--from')) {
       throw const FormatException('--from only goes with promote.');
     }
+    // Nor would `--to 12` without `rollback` publish.
+    if (options.containsKey('--to')) {
+      throw const FormatException('--to only goes with rollback.');
+    }
     if (options.containsKey('--rollout') && options.containsKey('--channel')) {
       throw const FormatException(
         '--rollout does not go with --channel: a channel has no staged '
@@ -209,8 +222,8 @@ parseArguments(List<String> args) {
 
 /// `dart run supabase_app_distribution`: publishes the app at [root], sets it
 /// up with `init`, deletes old builds with `prune`, prints the install link
-/// with `link`, or raises, promotes or halts a staged rollout with `rollout`,
-/// `promote` and `halt`.
+/// with `link`, raises, promotes or halts a staged rollout with `rollout`,
+/// `promote` and `halt`, or moves latest.json back with `rollback`.
 class Publisher {
   /// A publisher for the app at [root] (default: the current directory).
   ///
@@ -285,6 +298,8 @@ class Publisher {
         await _link(parsed.options);
       } else if (parsed.command == 'status') {
         await _status(parsed.options);
+      } else if (parsed.command == 'rollback') {
+        await _rollback(parsed.flags, parsed.options);
       } else if (parsed.options['--from'] != null) {
         await _promoteFrom(parsed.flags, parsed.options);
       } else if (parsed.command != null) {
@@ -1636,6 +1651,128 @@ class Publisher {
     } finally {
       storage.close();
       source.close();
+    }
+  }
+
+  /// `rollback [--to <build>]`: points latest.json back at the release.json
+  /// of an earlier build, by default the one right below it, with the short
+  /// cache of a publish. Builds and uploads no APK.
+  ///
+  /// shortcut: production's latest.json only, and the build right below may
+  /// have gone only to a channel or a halted rollout (nothing records which
+  /// builds production had); add channels if one ever needs a rollback.
+  Future<void> _rollback(Set<String> flags, Map<String, String> options) async {
+    final to = _positiveInt(options['--to'], '--to');
+    final app = _loadApp(options);
+    final folder = app.config['folder'] ?? _applicationId();
+    _checkName(folder, 'folder', allowSlash: true);
+    final url = _url(app.settings, app.dotEnvKeys);
+    // A dry run too, as for rollout: the pointers are read past the CDN.
+    final auth = chooseAuth(app.settings, app.dotEnvKeys);
+    final storage = Storage(url, app.bucket, out);
+    try {
+      await _signIn(storage, auth, app.settings);
+      final latestPath = StorageLayout.latest(folder);
+      final latest = await _manifest(storage, latestPath);
+      if (latest == null) {
+        throw PublishException(
+          'Nothing to roll back: ${storage.publicUrl(latestPath)} does not '
+          'exist.',
+        );
+      }
+      ReleaseManifest? target;
+      for (final b in await _builds(storage, folder)) {
+        if (b.build >= latest.build || (to != null && b.build != to)) continue;
+        // None in a publish that stopped before writing it.
+        target = await _manifest(storage, '$folder/${b.path}/release.json');
+        if (target != null) break;
+      }
+      if (target == null) {
+        throw PublishException(
+          'No build${to == null ? '' : ' $to'} below latest.json '
+          '(${latest.version}) has a release.json in '
+          '${storage.bucket}/$folder.',
+        );
+      }
+      out.writeln('latest.json: ${latest.version}; back to ${target.version}.');
+      // As promote --from: a new key reaches devices only through a publish.
+      final pinned = latest.signingCertSha256;
+      final found = target.signingCertSha256;
+      final mismatch = pinned == null || found == null
+          ? null
+          : explainSigningMismatch(
+              pinned: pinned,
+              found: found,
+              pinSource: 'the published latest.json',
+            );
+      if (mismatch != null) {
+        throw PublishException(
+          '${target.version} is not rolled back to. $mismatch\nrollback never '
+          'changes the key.',
+        );
+      }
+      // A forced update stays, as after any publish, unless it forces a build
+      // being rolled back: no floor above the release devices are sent to.
+      final floor = latest.minSupportedBuild;
+      final kept = floor != null && floor <= target.build ? floor : null;
+      if (floor != kept) {
+        out.writeln(
+          'minSupportedBuild $floor of latest.json is above ${target.build}, '
+          'so it is dropped.',
+        );
+      }
+      final rolled = ReleaseManifest.fromJson({
+        ...target.toJson(),
+        'minSupportedBuild': carryMinSupportedBuild(
+          requested: target.minSupportedBuild,
+          published: kept,
+        ),
+      });
+      // As a publish, before the pointer moves: a pruned or half-kept APK
+      // would fail the download on every device.
+      final base = storage.publicUrl('');
+      for (final (apk, size) in [
+        (target.url, target.sizeBytes),
+        for (final a in target.apks.values) (a.url, a.sizeBytes),
+      ]) {
+        if (!apk.startsWith(base)) {
+          throw PublishException(
+            '$apk is not in ${storage.bucket}, so latest.json was not moved.',
+          );
+        }
+        await storage.verifyApk(apk.substring(base.length), size);
+      }
+      out.writeln(
+        '$latestPath:\n'
+        '${rolled.encode().trimRight().split('\n').map((l) => '  $l').join('\n')}',
+      );
+      if (flags.contains('--dry-run')) {
+        out.writeln('--dry-run: would point latest.json at ${target.version}.');
+        await _notify(storage, folder, flags);
+        return;
+      }
+      // Read again right before writing, as rollout does.
+      if ((await _manifest(storage, latestPath))?.encode() != latest.encode()) {
+        throw const PublishException(
+          'latest.json changed while this ran (another publish or rollback?), '
+          'so it was not\nmoved. Run again.',
+        );
+      }
+      await storage.uploadText(
+        latestPath,
+        rolled.encode(),
+        'application/json',
+        overwrite: true,
+      );
+      out.writeln(
+        'Rolled back to ${target.version}. Within a minute (the CDN keeps a '
+        'pointer up to 60 s),\ndevices below it get it; those that installed '
+        '${latest.version} keep it, as Android\nrefuses a lower build. To undo '
+        'it there, publish a fix: its build goes above.',
+      );
+      await _notify(storage, folder, flags);
+    } finally {
+      storage.close();
     }
   }
 

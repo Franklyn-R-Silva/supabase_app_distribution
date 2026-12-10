@@ -17,6 +17,9 @@ class FakeSupabase {
   /// Objects by `<bucket>/<path>`.
   final objects = <String, List<int>>{};
   final contentTypes = <String, String>{};
+
+  /// The Cache-Control each upload asked for, by key.
+  final cacheControls = <String, String?>{};
   final buckets = <String, bool>{};
   final log = <String>[];
 
@@ -225,6 +228,7 @@ class FakeSupabase {
         }
         objects[key] = body;
         contentTypes[key] = r.headers.value('content-type')!;
+        cacheControls[key] = r.headers.value('cache-control');
         return reply(200, '{"Key":"$key"}');
       case 'POST' when path == tus && authorized:
         final meta = {
@@ -2180,6 +2184,145 @@ supabase_app_distribution:
         expect(err.toString(), contains('is not above latest.json'));
       }
       expect(fake.objects[latestKey], before);
+    });
+  });
+
+  group('rollback', () {
+    const base = 'downloads_app/$folder';
+    const latestKey = '$base/latest.json';
+
+    // Builds 3, 4 and 5 of 1.0.0, each published to latest.json.
+    Future<void> publishBuilds(
+      int count, {
+      List<String> extra = const [],
+    }) async {
+      pubspec('name: shop\nversion: 1.0.0+3\n');
+      for (var i = 0; i < count; i++) {
+        expect(await run(['--notes', 'x', ...extra]), 0, reason: '$err');
+      }
+    }
+
+    test('points latest.json at the release.json right below, with the short '
+        'cache, drops a forced update of the bad build, and tells the '
+        'apps', () async {
+      await publishBuilds(1);
+      final good = fake.manifest('$base/1.0.0/3/release.json');
+      // The bad one, published as required.
+      expect(await run(['--notes', 'x', '--mandatory']), 0, reason: '$err');
+      expect(fake.manifest(latestKey).minSupportedBuild, 4);
+
+      expect(await run(['rollback']), 0, reason: '$err');
+      expect(fake.manifest(latestKey).toJson(), good.toJson());
+      expect(fake.cacheControls[latestKey], 'max-age=60');
+      expect(
+        out.toString(),
+        allOf(
+          contains('latest.json: 1.0.0+4; back to 1.0.0+3.'),
+          contains('minSupportedBuild 4 of latest.json is above 3'),
+          contains('Rolled back to 1.0.0+3.'),
+        ),
+      );
+      expect(fake.broadcasts, hasLength(3));
+      // The bad build stays in the bucket, and the fix goes above it.
+      expect(fake.objects.containsKey('$base/1.0.0/4/app-release.apk'), isTrue);
+      expect(await run(['--notes', 'x']), 0, reason: '$err');
+      expect(fake.manifest(latestKey).build, 5);
+    });
+
+    test('keeps a forced update at or below the build it goes back to, and '
+        'skips a build without release.json', () async {
+      await publishBuilds(1);
+      await publishBuilds(1, extra: ['--mandatory']);
+      await publishBuilds(2);
+      // A publish of 5 that stopped before writing release.json.
+      fake.objects.remove('$base/1.0.0/5/release.json');
+
+      expect(await run(['rollback', '--no-notify']), 0, reason: '$err');
+      final latest = fake.manifest(latestKey);
+      expect(latest.version, '1.0.0+4');
+      expect(latest.minSupportedBuild, 4);
+      expect(fake.broadcasts, hasLength(4));
+    });
+
+    test('--to goes to that build, and only below latest.json', () async {
+      await publishBuilds(3);
+      for (final to in ['5', '9']) {
+        expect(await run(['rollback', '--to', to]), 1);
+        expect(
+          err.toString(),
+          contains('No build $to below latest.json (1.0.0+5)'),
+        );
+      }
+      expect(await run(['rollback', '--to', 'x']), 1);
+      expect(err.toString(), contains('--to needs a positive integer'));
+      expect(fake.manifest(latestKey).build, 5);
+
+      expect(await run(['rollback', '--to', '3']), 0, reason: '$err');
+      expect(fake.manifest(latestKey).version, '1.0.0+3');
+    });
+
+    test('--dry-run changes nothing, and nothing moves when the APK is gone, '
+        'the key differs or latest.json moved meanwhile', () async {
+      await publishBuilds(2);
+      Map<String, List<int>> snapshot() => {
+        for (final MapEntry(:key, :value) in fake.objects.entries)
+          key: [...value],
+      };
+      final before = snapshot();
+      expect(await run(['rollback', '--dry-run']), 0, reason: '$err');
+      expect(fake.objects, before);
+      expect(
+        out.toString(),
+        allOf(
+          contains('--dry-run: would point latest.json at 1.0.0+3.'),
+          contains('Would broadcast'),
+        ),
+      );
+
+      // Pruned by hand.
+      const apk = '$base/1.0.0/3/app-release.apk';
+      final bytes = fake.objects.remove(apk)!;
+      expect(await run(['rollback']), 1);
+      expect(err.toString(), contains('NOT reachable'));
+      fake.objects[apk] = bytes;
+
+      const releaseKey = '$base/1.0.0/3/release.json';
+      final release = fake.objects[releaseKey]!;
+      fake.objects[releaseKey] = utf8.encode(
+        ReleaseManifest.fromJson({
+          ...fake.manifest(releaseKey).toJson(),
+          'signingCertSha256': keyB,
+        }).encode(),
+      );
+      expect(await run(['rollback']), 1);
+      expect(err.toString(), contains('DIFFERENT key'));
+      fake.objects[releaseKey] = release;
+
+      // CI publishes 5 while a laptop rolls back.
+      fake.afterFirstRead[latestKey] = () {
+        fake.objects[latestKey] = utf8.encode(
+          ReleaseManifest.fromJson({
+            ...fake.manifest(latestKey).toJson(),
+            'build': 5,
+          }).encode(),
+        );
+      };
+      expect(await run(['rollback']), 1);
+      expect(err.toString(), contains('changed while this ran'));
+      expect(fake.manifest(latestKey).build, 5);
+      expect(fake.broadcasts, hasLength(2));
+
+      fake.objects.remove(latestKey);
+      expect(await run(['rollback']), 1);
+      expect(err.toString(), contains('Nothing to roll back'));
+    });
+
+    test('--to without rollback publishes nothing', () async {
+      pubspec();
+      expect(await run(['--to', '3', '--notes', 'x']), 64);
+      expect(err.toString(), contains('--to only goes with rollback.'));
+      expect(await run(['halt', '--to', '3']), 64);
+      expect(builds, isEmpty);
     });
   });
 
