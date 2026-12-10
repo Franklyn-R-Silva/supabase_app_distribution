@@ -2596,12 +2596,26 @@ supabase_app_distribution:
         0,
         reason: '$err',
       );
-      expect(await run(['--channel', 'beta', '--notes', 'x'], cert: keyB), 1);
-      expect(
-        err.toString(),
-        contains('signed with a DIFFERENT key from the installed apps'),
-      );
+      // The channel's own next release, another private channel's, and the
+      // first production release, which the beta testers get too.
+      for (final args in [
+        ['--channel', 'beta'],
+        ['--channel', 'alpha'],
+        <String>[],
+      ]) {
+        err.clear();
+        expect(
+          await run([...args, '--notes', 'x'], cert: keyB),
+          1,
+          reason: '$args',
+        );
+        expect(
+          err.toString(),
+          contains('signed with a DIFFERENT key from the installed apps'),
+        );
+      }
       expect(fake.manifest(betaKey).version, '1.1.0+3');
+      expect(fake.objects.keys.where((k) => k.startsWith(base)), isEmpty);
     });
 
     test('promote --from copies nothing outside the build folder', () async {
