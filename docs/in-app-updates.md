@@ -878,8 +878,11 @@ when the app holds **Display over other apps**, which the app has to declare
 (`SYSTEM_ALERT_WINDOW`) and the user, or `adb shell appops set <application id>
 SYSTEM_ALERT_WINDOW allow`, has to grant. On Android 13+ the notification
 needs the app's `POST_NOTIFICATIONS` permission. Only an update started by the
-app reopens it; `flutter run`, an APK installed by hand and an update
-[installed with the app closed](#installing-with-the-app-closed) do not.
+app does either; `flutter run`, an APK installed by hand and an update
+[installed with the app closed](#installing-with-the-app-closed) do not. One
+[`autoUpdate`](#updating-by-itself) started does only when the app is on
+screen as it installs: after the person switched to another app during the
+download, the app must not jump back over it.
 
 The plugin does not declare the permission: not every app wants it. To have
 the app reopen, declare it in the app's manifest and let `UpdateGate` ask for

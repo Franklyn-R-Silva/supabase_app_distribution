@@ -265,7 +265,7 @@ class SupabaseAppDistributionPlugin :
         UpdateReceiver.statusListener = statusListener
         worker.execute {
             try {
-                commit(apk, background)
+                commit(apk, silentOnly, background)
             } catch (e: Exception) {
                 val code = if (e is AppInUse) "IN_USE" else "SESSION_FAILED"
                 main.post { finishInstall(code, e.message ?: e.toString()) }
@@ -273,7 +273,7 @@ class SupabaseAppDistributionPlugin :
         }
     }
 
-    private fun commit(apk: File, background: Boolean) {
+    private fun commit(apk: File, silentOnly: Boolean, background: Boolean) {
         val installer = context.packageManager.packageInstaller
         // The statuses of the sessions dropped below must not answer this call.
         sessionId = NO_SESSION
@@ -311,14 +311,15 @@ class SupabaseAppDistributionPlugin :
                     Intent(UpdateReceiver.INSTALL_STATUS).setClass(context, UpdateReceiver::class.java),
                     flags,
                 )
+                // installInBackground: nobody asked for this update, so it
+                // never ends the app in use.
+                if (background && inUse()) throw AppInUse()
                 // Before the commit: a silent update kills the process, there is no after.
-                if (background) {
-                    // installInBackground: nobody asked for this update, so it
-                    // never ends the app in use, and never reopens it.
-                    if (inUse()) throw AppInUse()
-                    UpdateReceiver.clearReopen(context, sync = true)
-                } else {
+                if (reopensAfter(silentOnly, importance())) {
                     UpdateReceiver.markReopen(context, id)
+                } else {
+                    // A mark left by an earlier try must not reopen this one either.
+                    UpdateReceiver.clearReopen(context, sync = true)
                 }
                 session.commit(status.intentSender)
             }
@@ -334,9 +335,10 @@ class SupabaseAppDistributionPlugin :
     // or the process visible or running a foreground service. Checked last
     // thing before the commit: copying the APK takes seconds.
     private fun inUse(): Boolean =
-        attachedActivities > 0 ||
-            ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance <=
-            ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+        attachedActivities > 0 || importance() <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+
+    private fun importance(): Int =
+        ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance
 
     private fun onInstallStatus(intent: Intent) {
         // Only the system can reach the receiver now; still, act only on the
@@ -377,8 +379,7 @@ class SupabaseAppDistributionPlugin :
                 ).inv()
                 confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 heldConfirm = confirm
-                val app = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
-                if (app.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+                if (importance() <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
                     showConfirmation(activity?.activity ?: context)
                 }
             }
@@ -447,3 +448,9 @@ class SupabaseAppDistributionPlugin :
 }
 
 private class AppInUse : Exception("The app is in use; the update waits for it to close.")
+
+// Whether the app opens again after this update. Not after one nobody tapped
+// (autoUpdate, installInBackground) while the app was off screen: it would
+// jump over the app the person switched to (#129).
+internal fun reopensAfter(silentOnly: Boolean, importance: Int): Boolean =
+    !silentOnly || importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
