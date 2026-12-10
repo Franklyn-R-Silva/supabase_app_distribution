@@ -814,6 +814,7 @@ class SupabaseAppDistribution {
           .invokeMethod<void>('install', {
             'path': apk.path,
             if (Zone.current[_silentOnly] == true) 'silentOnly': true,
+            if (Zone.current[_background] == true) 'background': true,
           })
           .timeout(const Duration(minutes: 5));
     } on TimeoutException {
@@ -822,7 +823,9 @@ class SupabaseAppDistribution {
         'The installer did not answer. Try again.',
       );
     } on PlatformException catch (e) {
-      if (e.code == 'NEEDS_CONFIRMATION') throw const NeedsConfirmation();
+      if (e.code == 'NEEDS_CONFIRMATION' || e.code == 'IN_USE') {
+        throw const NeedsConfirmation();
+      }
       final text = '${e.code} ${e.message}';
       // The code is stable across Android versions; the sentence around it
       // is not.
@@ -863,6 +866,36 @@ class SupabaseAppDistribution {
         UpdateFailure.installFailed,
         'The installation failed: ${e.message ?? e.code}',
       );
+    }
+  }
+
+  /// Installs [apk], downloaded by a background job while the app is closed,
+  /// when Android will not ask to confirm, and answers whether it did. Off
+  /// unless called: without it, the job only downloads.
+  ///
+  /// Only a silent update installs (Android 12+, "Install unknown apps"
+  /// allowed, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` kept, a recent enough
+  /// `targetSdk`; see "Silent updates" in docs/in-app-updates.md), and only
+  /// when the app is not in use, since the update ends it: no screen of the
+  /// app open, even in the background or behind a screen that is off, and no
+  /// foreground service of it running. Otherwise nothing shows: it answers
+  /// `false` and the APK stays downloaded for the next start, as without it.
+  ///
+  /// Once installed, Android ends the app, so this may never return; the app
+  /// is not reopened, and no "tap to open" notification is posted. Always
+  /// `false` outside Android.
+  ///
+  /// Throws [UpdateException].
+  Future<bool> installInBackground(File apk) async {
+    if (!_isAndroid || !await canUpdateSilently()) return false;
+    try {
+      await runZoned(
+        () => installSilently(this, apk),
+        zoneValues: {_background: true},
+      );
+      return true;
+    } on NeedsConfirmation {
+      return false;
     }
   }
 
@@ -1094,14 +1127,16 @@ Future<bool> isNetworkMetered() => _ask('isNetworkMetered', orElse: true);
 Future<bool> canUpdateSilently() => _ask('canUpdateSilently', orElse: false);
 
 /// What [installSilently] throws when Android would have asked to confirm the
-/// update: the plugin dropped it instead. Package-internal, hidden from the
-/// export.
+/// update, or, from [SupabaseAppDistribution.installInBackground], when the
+/// app is in use: the plugin dropped it instead. Package-internal, hidden from
+/// the export.
 class NeedsConfirmation implements Exception {
   /// Creates the exception.
   const NeedsConfirmation();
 }
 
 final _silentOnly = Object();
+final _background = Object();
 
 /// [SupabaseAppDistribution.install] for `UpdateGate.autoUpdate`, except that
 /// an update Android would ask to confirm is dropped and [NeedsConfirmation]

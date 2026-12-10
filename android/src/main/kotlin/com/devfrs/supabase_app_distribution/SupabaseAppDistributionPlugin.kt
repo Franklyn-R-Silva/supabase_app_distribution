@@ -102,7 +102,12 @@ class SupabaseAppDistributionPlugin :
             "openInstallSettings" -> openInstallSettings(result)
             "canReopenAfterUpdate" -> result.success(canReopenAfterUpdate())
             "openReopenSettings" -> openReopenSettings(result)
-            "install" -> install(call.argument<String>("path"), call.argument<Boolean>("silentOnly") == true, result)
+            "install" -> install(
+                call.argument<String>("path"),
+                call.argument<Boolean>("silentOnly") == true,
+                call.argument<Boolean>("background") == true,
+                result,
+            )
             "isNetworkMetered" -> result.success(isNetworkMetered())
             "canUpdateSilently" -> result.success(canUpdateSilently())
             else -> result.notImplemented()
@@ -246,7 +251,7 @@ class SupabaseAppDistributionPlugin :
         return true
     }
 
-    private fun install(path: String?, silentOnly: Boolean, result: MethodChannel.Result) {
+    private fun install(path: String?, silentOnly: Boolean, background: Boolean, result: MethodChannel.Result) {
         val apk = path?.let(::File)
         if (apk == null || !apk.isFile) {
             result.error("NO_FILE", "There is no APK at $path.", null)
@@ -260,14 +265,15 @@ class SupabaseAppDistributionPlugin :
         UpdateReceiver.statusListener = statusListener
         worker.execute {
             try {
-                commit(apk)
+                commit(apk, background)
             } catch (e: Exception) {
-                main.post { finishInstall("SESSION_FAILED", e.message ?: e.toString()) }
+                val code = if (e is AppInUse) "IN_USE" else "SESSION_FAILED"
+                main.post { finishInstall(code, e.message ?: e.toString()) }
             }
         }
     }
 
-    private fun commit(apk: File) {
+    private fun commit(apk: File, background: Boolean) {
         val installer = context.packageManager.packageInstaller
         // The statuses of the sessions dropped below must not answer this call.
         sessionId = NO_SESSION
@@ -306,7 +312,14 @@ class SupabaseAppDistributionPlugin :
                     flags,
                 )
                 // Before the commit: a silent update kills the process, there is no after.
-                UpdateReceiver.markReopen(context, id)
+                if (background) {
+                    // installInBackground: nobody asked for this update, so it
+                    // never ends the app in use, and never reopens it.
+                    if (inUse()) throw AppInUse()
+                    UpdateReceiver.clearReopen(context, sync = true)
+                } else {
+                    UpdateReceiver.markReopen(context, id)
+                }
                 session.commit(status.intentSender)
             }
         } catch (e: Exception) {
@@ -316,6 +329,14 @@ class SupabaseAppDistributionPlugin :
             throw e
         }
     }
+
+    // A screen of the app open, even stopped or behind a screen that is off,
+    // or the process visible or running a foreground service. Checked last
+    // thing before the commit: copying the APK takes seconds.
+    private fun inUse(): Boolean =
+        attachedActivities > 0 ||
+            ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance <=
+            ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
 
     private fun onInstallStatus(intent: Intent) {
         // Only the system can reach the receiver now; still, act only on the
@@ -395,6 +416,7 @@ class SupabaseAppDistributionPlugin :
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        if (activity == null) attachedActivities++
         activity = binding
         binding.addActivityResultListener(this)
         // The app is open: the "tap to open" notice of the last update is done.
@@ -407,6 +429,7 @@ class SupabaseAppDistributionPlugin :
         onAttachedToActivity(binding)
 
     override fun onDetachedFromActivity() {
+        if (activity != null) attachedActivities--
         activity?.removeActivityResultListener(this)
         activity = null
     }
@@ -415,5 +438,12 @@ class SupabaseAppDistributionPlugin :
         const val REQUEST_INSTALL_SETTINGS = 0x5AD1
         const val REQUEST_REOPEN_SETTINGS = 0x5AD3
         const val NO_SESSION = -1
+
+        // The app's Flutter screens alive in this process, from any engine:
+        // the background job's has none.
+        @Volatile
+        var attachedActivities = 0
     }
 }
+
+private class AppInUse : Exception("The app is in use; the update waits for it to close.")
