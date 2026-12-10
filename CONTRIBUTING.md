@@ -202,6 +202,12 @@ both up to date. A tag can be moved to point at other code; a SHA cannot.
    notes, grouped by PR label (`.github/release.yml`). A version with a `-`
    (`0.2.0-dev`) is marked as a prerelease. Label PRs as they merge and the
    notes sort themselves.
+
+   The `publish` job waits for a maintainer to approve it (the run's *Review
+   deployments*): the `pub.dev` environment has a required reviewer, so a tag
+   pushed by mistake, or from a branch whose `release.yaml` skips the "on
+   `main`" check, publishes nothing on its own. The required checks of `main`
+   are in a ruleset with no bypass; only the review rule can be bypassed.
 3. Do not run `flutter pub publish` by hand: the tag does it, and a version
    already on pub.dev makes the workflow fail. The one exception is the very
    first version, because pub.dev only enables automated publishing for a
