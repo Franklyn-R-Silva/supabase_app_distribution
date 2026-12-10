@@ -77,6 +77,7 @@ void main() {
   Object? Function(MethodCall call)? onInstall;
   List<String>? supportedAbis;
   int? sdk;
+  late bool silent;
 
   setUp(() {
     cache = Directory.systemTemp.createTempSync('sad_test');
@@ -86,6 +87,7 @@ void main() {
     onInstall = null;
     supportedAbis = null;
     sdk = null;
+    silent = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
           calls.add(call);
@@ -101,6 +103,7 @@ void main() {
             },
             'install' => onInstall?.call(call),
             'canRequestInstalls' || 'openInstallSettings' => true,
+            'canUpdateSilently' => silent,
             _ => null,
           };
         });
@@ -1409,6 +1412,95 @@ void main() {
         distribution.install(File('/a.apk')),
         throwsUnsupportedError,
       );
+    });
+  });
+
+  group('installInBackground', () {
+    // The background download recipe of docs/in-app-updates.md, with the
+    // line that installs, or without it as before.
+    Future<bool> job({bool andInstall = true}) => http.runWithClient(
+      () async {
+        final updates = SupabaseAppDistribution(supabase);
+        final release = await updates.checkForUpdate();
+        if (release == null) return false;
+        final apk = await updates.download(release);
+        return andInstall && await updates.installInBackground(apk);
+      },
+      () => MockClient(
+        (request) async => request.url.toString() == _apkUrl
+            ? http.Response.bytes(_apkBytes, 200)
+            : request.url.path.endsWith('/latest.json')
+            ? http.Response(_release().encode(), 200)
+            : http.Response('{"error":"not_found"}', 400),
+      ),
+    );
+    List<Object?> installs() => [
+      for (final call in calls)
+        if (call.method == 'install') call.arguments,
+    ];
+
+    test(
+      'installs a silent update, telling the plugin it is unasked',
+      () async {
+        silent = true;
+        expect(await job(), isTrue);
+        expect(installs(), [
+          {
+            'path': '${cache.path}/supabase_app_distribution.apk',
+            'silentOnly': true,
+            'background': true,
+          },
+        ]);
+      },
+    );
+
+    test('keeps the APK when Android would ask or the app is in use', () async {
+      expect(await job(), isFalse);
+      expect(installs(), isEmpty, reason: 'not silent: not even tried');
+      silent = true;
+      for (final code in ['NEEDS_CONFIRMATION', 'IN_USE']) {
+        onInstall = (_) => throw PlatformException(code: code);
+        expect(await job(), isFalse, reason: code);
+      }
+      expect(
+        await SupabaseAppDistribution(supabase).isDownloaded(_release()),
+        isTrue,
+      );
+      // Other failures still reach the job.
+      onInstall = (_) => throw PlatformException(code: 'STATUS_4');
+      await expectLater(job(), throwsA(isA<UpdateException>()));
+    });
+
+    test('does nothing once the new build runs', () async {
+      silent = true;
+      installed = 8; // The job retried after the update ended the process.
+      expect(await job(), isFalse);
+      expect(installs(), isEmpty);
+    });
+
+    test('without it, the job only downloads, as before', () async {
+      silent = true;
+      expect(await job(andInstall: false), isFalse);
+      expect(
+        calls.map((call) => call.method),
+        isNot(anyOf(contains('install'), contains('canUpdateSilently'))),
+      );
+      expect(
+        await SupabaseAppDistribution(supabase).isDownloaded(_release()),
+        isTrue,
+      );
+    });
+
+    test('answers false outside Android', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      silent = true;
+      expect(
+        await SupabaseAppDistribution(
+          supabase,
+        ).installInBackground(File('/a.apk')),
+        isFalse,
+      );
+      expect(calls, isEmpty);
     });
   });
 

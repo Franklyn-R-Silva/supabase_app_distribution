@@ -59,8 +59,10 @@ class UpdateReceiver : BroadcastReceiver() {
                 .commit()
         }
 
-        fun clearReopen(context: Context) {
-            prefs(context).edit().remove(REOPEN_UNTIL).remove(REOPEN_SESSION).apply()
+        // sync: right before a commit, as in markReopen.
+        fun clearReopen(context: Context, sync: Boolean = false) {
+            val edit = prefs(context).edit().remove(REOPEN_UNTIL).remove(REOPEN_SESSION)
+            if (sync) edit.commit() else edit.apply()
         }
 
         fun cancelNotice(context: Context) {

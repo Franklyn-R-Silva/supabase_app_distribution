@@ -153,7 +153,11 @@ without a tap on Wi-Fi, and a required one on any network; it installs by
 itself only when Android will not ask to confirm, and otherwise waits for
 "Install". `allowLaterWhileDownloading` lets "Not now" hide a download that
 goes on, and `onCheckError` hands each failed check to the app's own
-telemetry. To
+telemetry. A
+[background job](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md#downloading-in-the-background)
+can download it ahead of time and, with `installInBackground`,
+[install it while the app is closed](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md#installing-with-the-app-closed),
+again only when Android will not ask. To
 restyle them, add an `UpdateGateTheme`; to draw your own UI, pass
 `bannerBuilder` and `requiredBuilder`.
 → [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md)

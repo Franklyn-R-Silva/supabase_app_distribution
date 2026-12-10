@@ -738,9 +738,11 @@ Future<void> main() async {
   app opened more often than every 6 hours would never run it. To change the
   frequency or the constraints later, register under another name, or use
   `ExistingPeriodicWorkPolicy.update`.
-- **Only the download.** The job never installs: Android may ask for a
-  confirmation, and a silent update would close the app under the user. A
-  required update still blocks the app; it only installs sooner.
+- **Only the download.** By default the job never installs: Android may ask
+  for a confirmation, and a silent update would close the app under the user.
+  A required update still blocks the app; it only installs sooner. To install
+  as well while the app is closed, see
+  [Installing with the app closed](#installing-with-the-app-closed).
 - **Next to `UpdateGate`.** `checkForUpdate` and `download` need no
   Activity: the plugin answers them from the application context, which the
   background engine has too. The job and the UI share one download (see
@@ -748,6 +750,45 @@ Future<void> main() async {
   replaced since fails the size and SHA-256 check and is downloaded again.
   The cache keeps one APK at a time, and `checkForUpdate` deletes it once the
   app is up to date.
+
+### Installing with the app closed
+
+A phone nobody opens (a kiosk, a scanner used through other apps, a phone in
+a drawer) stays on the old build until someone opens the app, even with the
+new APK on disk. `installInBackground` installs it from the job instead,
+when nothing has to show and nobody is interrupted. It is off unless the job
+calls it, in place of the recipe's `download` line:
+
+```dart
+if (release != null) {
+  final apk = await updates.download(release);
+  await updates.installInBackground(apk);
+}
+```
+
+- **Only a silent update.** It installs only when Android will not ask to
+  confirm (see [Silent updates](#silent-updates)): Android 12+, "Install
+  unknown apps" allowed, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` kept and a
+  recent enough `targetSdk`. When Android asks anyway, the plugin drops the
+  install, as for [`autoUpdate`](#updating-by-itself): a confirmation never
+  opens from the background. It returns `false`, and the APK stays
+  downloaded for the next start, which shows "Install" as without it.
+- **Only with the app closed.** An update ends the app, so it waits while a
+  screen of the app is open, even in the background or behind a screen that
+  is off, and while the app runs a foreground service; it returns `false`
+  then too. An app that stays open updates as before: with a tap, or with
+  `autoUpdate` after a check.
+- **Nothing pops up.** Android ends the process to replace the app, so
+  `installInBackground` does not return, and the job ends with it. The app
+  is not reopened and no "tap to open" notification is posted, even with
+  [Reopening after the update](#reopening-after-the-update) set up: the next
+  start simply runs the new build.
+- **The retry.** WorkManager may count the job as stopped and run it again.
+  On the new build `checkForUpdate` returns `null`, and deletes the APK, so
+  the job does nothing.
+- **Failures.** An install Android refuses (another signing key, no room)
+  throws `UpdateException`, as `install` does, and the recipe does not retry
+  it; the next start shows "Install", and the failure after a tap.
 
 ## Fleet view
 
@@ -850,7 +891,9 @@ by itself (it assumes the floor stays two below the release after Android
 17, and takes the installed app's `targetSdk` for the update's); the
 publisher keeps the fourth. When one is missing it only downloads and waits
 for "Install", and when Android asks to confirm anyway, the plugin drops
-that install rather than show the confirmation unasked.
+that install rather than show the confirmation unasked. So does
+[`installInBackground`](#installing-with-the-app-closed), for a job that
+installs with the app closed.
 
 "Install unknown apps" can only be granted by the user, or when provisioning
 the device:
@@ -879,7 +922,11 @@ when the app holds **Display over other apps**, which the app has to declare
 (`SYSTEM_ALERT_WINDOW`) and the user, or `adb shell appops set <application id>
 SYSTEM_ALERT_WINDOW allow`, has to grant. On Android 13+ the notification
 needs the app's `POST_NOTIFICATIONS` permission. Only an update started by the
-app reopens it; `flutter run` or an APK installed by hand do not.
+app does either; `flutter run`, an APK installed by hand and an update
+[installed with the app closed](#installing-with-the-app-closed) do not. One
+[`autoUpdate`](#updating-by-itself) started does only when the app is on
+screen as it installs: after the person switched to another app during the
+download, the app must not jump back over it.
 
 The plugin does not declare the permission: not every app wants it. To have
 the app reopen, declare it in the app's manifest and let `UpdateGate` ask for

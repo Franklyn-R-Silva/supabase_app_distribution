@@ -232,6 +232,12 @@ system's confirmation below), the update installs, the "tap to open"
 notification appears (Android 13+: with notifications allowed), and tapping it
 opens the new version.
 
+On an Android 12+ and a 14+ device, also with the app closed: with a
+background job that calls `installInBackground`
+([Installing with the app closed](docs/in-app-updates.md#installing-with-the-app-closed)),
+Wi-Fi on and a new release published, the app updates without being opened,
+nothing pops up, and the next start runs the new version.
+
 ### Dependency updates
 
 Dependabot opens PRs monthly for the GitHub Actions and for the pub
