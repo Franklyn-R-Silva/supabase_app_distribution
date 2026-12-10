@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### New features
+
+- `dart run supabase_app_distribution rollback --to <build>` points `latest.json` back at the `release.json` of that earlier build, with the 60-second cache of a publish instead of the hour of a copy uploaded in Supabase Studio. `--to` is required, since the build right below may have gone only to a channel or a halted rollout: without it, nothing moves and the builds below `latest.json` are listed with the day each was published. Before moving anything it reads every APK of that build back through its public URL, refuses a release signed with another key, and reads `latest.json` again right before writing; a target without a signing key or package keeps those of `latest.json`, and a `minSupportedBuild` above the target is lowered to it, never dropped. It takes `--dry-run` and `--no-notify`, sends the Realtime notice, and moves production's `latest.json` only. `--to` without `rollback` is refused instead of publishing. docs/publishing.md, "Rolling back" (#127).
+- `UpdateGate(onCheckError: ...)` gets the error of each automatic check that fails, such as a `latest.json` broken by hand (`UpdateFailure.invalidManifest`), for the app's own telemetry; the gate stays quiet either way. Without it, the gate only prints the error in debug builds, as before (#126).
+- `UpdateGate(allowLaterWhileDownloading: true)` offers "Not now" while an optional update downloads, in every layout: the download goes on behind the hidden banner, which comes back once the APK is ready and waits for "Install", never installing by itself. With it, an update the app starts through `download()` or `install()` on the same `SupabaseAppDistribution`, say from a settings screen, brings back a banner hidden with "Not now". Off by default: a download has no "Not now", as before. `UpdateState.later` is then set while downloading too (#128).
+- `installInBackground(apk)` installs an update a background job downloaded while the app is closed, so a phone nobody opens still updates: only when Android will not ask to confirm, and only when no screen of the app is open (even in the background or behind a screen that is off) and no foreground service runs; otherwise it returns `false` and the APK stays downloaded for the next start. `installInBackground(apk, ignoreForegroundService: true)` stops counting a foreground service as the app in use, for one that runs all day and starts again after an update, such as a push connection; off by default. It neither reopens the app nor posts the "tap to open" notification. Off unless the job calls it; docs/in-app-updates.md, "Installing with the app closed". Hand-written fakes that `implements SupabaseAppDistribution` without `noSuchMethod` must add it (#125).
+
+### Fixes
+
+- After a silent `autoUpdate` install that finished while the person used another app, the app no longer jumps back over it or posts the "tap to open" notification; only a tapped update, or one installed with the app on screen, does (#129).
+
 ## 0.3.0
 
 ### New features

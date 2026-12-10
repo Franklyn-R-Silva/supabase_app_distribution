@@ -11,7 +11,12 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase/supabase.dart';
 import 'package:supabase_app_distribution/src/supabase_app_distribution.dart'
-    show NeedsConfirmation, installSilently, lockHeartbeat, reportFailure;
+    show
+        NeedsConfirmation,
+        installSilently,
+        lockHeartbeat,
+        reportFailure,
+        updateStarts;
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 
 const _channel = MethodChannel('supabase_app_distribution');
@@ -72,6 +77,7 @@ void main() {
   Object? Function(MethodCall call)? onInstall;
   List<String>? supportedAbis;
   int? sdk;
+  late bool silent;
 
   setUp(() {
     cache = Directory.systemTemp.createTempSync('sad_test');
@@ -81,6 +87,7 @@ void main() {
     onInstall = null;
     supportedAbis = null;
     sdk = null;
+    silent = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
           calls.add(call);
@@ -96,6 +103,7 @@ void main() {
             },
             'install' => onInstall?.call(call),
             'canRequestInstalls' || 'openInstallSettings' => true,
+            'canUpdateSilently' => silent,
             _ => null,
           };
         });
@@ -1263,6 +1271,20 @@ void main() {
       expect(calls.single.arguments, {'path': '/cache/update.apk'});
     });
 
+    test('download and install tell UpdateGate an update started', () async {
+      final started = <SupabaseAppDistribution>[];
+      final listening = updateStarts.stream.listen(started.add);
+      addTearDown(listening.cancel);
+      await distribution.install(File('/cache/update.apk'));
+      // Refused before any request, but started all the same.
+      await expectLater(
+        distribution.download(_release(sha: 'not a digest')),
+        throwsA(isA<UpdateException>()),
+      );
+      await pumpEventQueue();
+      expect(started, [distribution, distribution]);
+    });
+
     test(
       'an automatic install asks the plugin to drop a confirmation',
       () async {
@@ -1390,6 +1412,115 @@ void main() {
         distribution.install(File('/a.apk')),
         throwsUnsupportedError,
       );
+    });
+  });
+
+  group('installInBackground', () {
+    // The background download recipe of docs/in-app-updates.md, with the
+    // line that installs, or without it as before.
+    Future<bool> job({
+      bool andInstall = true,
+      bool ignoreForegroundService = false,
+    }) => http.runWithClient(
+      () async {
+        final updates = SupabaseAppDistribution(supabase);
+        final release = await updates.checkForUpdate();
+        if (release == null) return false;
+        final apk = await updates.download(release);
+        return andInstall &&
+            await updates.installInBackground(
+              apk,
+              ignoreForegroundService: ignoreForegroundService,
+            );
+      },
+      () => MockClient(
+        (request) async => request.url.toString() == _apkUrl
+            ? http.Response.bytes(_apkBytes, 200)
+            : request.url.path.endsWith('/latest.json')
+            ? http.Response(_release().encode(), 200)
+            : http.Response('{"error":"not_found"}', 400),
+      ),
+    );
+    List<Object?> installs() => [
+      for (final call in calls)
+        if (call.method == 'install') call.arguments,
+    ];
+
+    test(
+      'installs a silent update, telling the plugin it is unasked',
+      () async {
+        silent = true;
+        expect(await job(), isTrue);
+        expect(installs(), [
+          {
+            'path': '${cache.path}/supabase_app_distribution.apk',
+            'silentOnly': true,
+            'background': true,
+          },
+        ]);
+      },
+    );
+
+    test('ignoreForegroundService reaches the plugin, only when set', () async {
+      silent = true;
+      expect(await job(ignoreForegroundService: true), isTrue);
+      expect(installs(), [
+        {
+          'path': '${cache.path}/supabase_app_distribution.apk',
+          'silentOnly': true,
+          'background': true,
+          'ignoreForegroundService': true,
+        },
+      ]);
+    });
+
+    test('keeps the APK when Android would ask or the app is in use', () async {
+      expect(await job(), isFalse);
+      expect(installs(), isEmpty, reason: 'not silent: not even tried');
+      silent = true;
+      for (final code in ['NEEDS_CONFIRMATION', 'IN_USE']) {
+        onInstall = (_) => throw PlatformException(code: code);
+        expect(await job(), isFalse, reason: code);
+      }
+      expect(
+        await SupabaseAppDistribution(supabase).isDownloaded(_release()),
+        isTrue,
+      );
+      // Other failures still reach the job.
+      onInstall = (_) => throw PlatformException(code: 'STATUS_4');
+      await expectLater(job(), throwsA(isA<UpdateException>()));
+    });
+
+    test('does nothing once the new build runs', () async {
+      silent = true;
+      installed = 8; // The job retried after the update ended the process.
+      expect(await job(), isFalse);
+      expect(installs(), isEmpty);
+    });
+
+    test('without it, the job only downloads, as before', () async {
+      silent = true;
+      expect(await job(andInstall: false), isFalse);
+      expect(
+        calls.map((call) => call.method),
+        isNot(anyOf(contains('install'), contains('canUpdateSilently'))),
+      );
+      expect(
+        await SupabaseAppDistribution(supabase).isDownloaded(_release()),
+        isTrue,
+      );
+    });
+
+    test('answers false outside Android', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      silent = true;
+      expect(
+        await SupabaseAppDistribution(
+          supabase,
+        ).installInBackground(File('/a.apk')),
+        isFalse,
+      );
+      expect(calls, isEmpty);
     });
   });
 

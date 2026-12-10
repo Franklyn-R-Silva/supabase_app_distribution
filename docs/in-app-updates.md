@@ -165,7 +165,8 @@ notice (see [Publishing](publishing.md#options)).
 
 - **Optional update**: a banner below the app with the version, size, notes,
   "Update" and "Not now". "Not now" hides it until a newer release or the next
-  start. While downloading, the banner shows the progress. When the APK is
+  start. While downloading, the banner shows the progress, with no "Not now"
+  unless [`allowLaterWhileDownloading`](#not-now-during-a-download) is on. When the APK is
   already downloaded ([in the background](#downloading-in-the-background)),
   the banner says it is ready to install, and its button, "Install" (on the
   required screen too), installs it at once.
@@ -189,6 +190,23 @@ notice (see [Publishing](publishing.md#options)).
 - **Failures**: an automatic check that fails (no signal, server down) stays
   silent and is retried on the next resume, or after `checkEvery`. A failed
   download or install shows why, and "Try again".
+
+To send each failed check to the app's own logs or telemetry, pass
+`onCheckError`. The gate stays quiet either way, and the next check tries
+again:
+
+```dart
+builder: (context, child) => UpdateGate(
+  distribution: updates,
+  onCheckError: (error) => telemetry.record('update_check_failed', error),
+  child: child!,
+),
+```
+
+The error is usually an `UpdateException`: `UpdateFailure.network` is routine
+without signal, while `UpdateFailure.invalidManifest` is a `latest.json` no
+device can read, such as one broken by a hand edit. Without `onCheckError`,
+the gate only prints it in debug builds.
 
 The built-in UI uses the app's Material theme, announces progress and
 failures to screen readers, and reflows with large text. To change its look,
@@ -246,6 +264,32 @@ the only way out is to download it.
 - A silent update closes the app to replace it; see
   [Reopening after the update](#reopening-after-the-update) to have it open
   again by itself.
+
+### "Not now" during a download
+
+By default the banner offers "Not now" before and after a download, not
+during it: a hidden download would still install, so Android's confirmation,
+or a silent update closing the app, would come out of nowhere. With
+`allowLaterWhileDownloading`, "Not now" hides it while it downloads too:
+
+```dart
+builder: (context, child) => UpdateGate(
+  distribution: updates,
+  allowLaterWhileDownloading: true,
+  child: child!,
+),
+```
+
+- **The download goes on** behind the hidden banner. Once the APK is ready,
+  the banner comes back, says the update is ready to install, and waits for
+  "Install": an update hidden this way never installs by itself, with
+  [`autoUpdate`](#updating-by-itself) too.
+- A download that fails meanwhile stays hidden until the next start, as
+  after any "Not now". A required update still has no "Not now".
+- **An update started elsewhere** in the app, through `download()` or
+  `install()` on the same `SupabaseAppDistribution`, say from a settings
+  screen, brings back a banner hidden with "Not now". Without the option it
+  stays hidden until a newer release or the next start, as before.
 
 ### Texts
 
@@ -457,7 +501,7 @@ UpdateGate(
 | `percent` | Download progress while `downloading`; `null` when the size is unknown |
 | `error` | Why it failed, usually an `UpdateException`; set only when `failed` |
 | `update()` | Downloads and installs, or tries again after a failure; does nothing while downloading or installing |
-| `later()` | Hides the banner until a newer build or the next start; `null` for a required update and while downloading or installing |
+| `later()` | Hides the banner until a newer build or the next start; `null` for a required update, while installing, and while downloading unless `allowLaterWhileDownloading` (the banner then comes back once the download ends) |
 | `downloaded` | The APK is already downloaded, for example [in the background](#downloading-in-the-background): `update()` installs it without downloading it again |
 
 ```dart
@@ -694,9 +738,11 @@ Future<void> main() async {
   app opened more often than every 6 hours would never run it. To change the
   frequency or the constraints later, register under another name, or use
   `ExistingPeriodicWorkPolicy.update`.
-- **Only the download.** The job never installs: Android may ask for a
-  confirmation, and a silent update would close the app under the user. A
-  required update still blocks the app; it only installs sooner.
+- **Only the download.** By default the job never installs: Android may ask
+  for a confirmation, and a silent update would close the app under the user.
+  A required update still blocks the app; it only installs sooner. To install
+  as well while the app is closed, see
+  [Installing with the app closed](#installing-with-the-app-closed).
 - **Next to `UpdateGate`.** `checkForUpdate` and `download` need no
   Activity: the plugin answers them from the application context, which the
   background engine has too. The job and the UI share one download (see
@@ -704,6 +750,58 @@ Future<void> main() async {
   replaced since fails the size and SHA-256 check and is downloaded again.
   The cache keeps one APK at a time, and `checkForUpdate` deletes it once the
   app is up to date.
+
+### Installing with the app closed
+
+A phone nobody opens (a kiosk, a scanner used through other apps, a phone in
+a drawer) stays on the old build until someone opens the app, even with the
+new APK on disk. `installInBackground` installs it from the job instead,
+when nothing has to show and nobody is interrupted. It is off unless the job
+calls it, in place of the recipe's `download` line:
+
+```dart
+if (release != null) {
+  final apk = await updates.download(release);
+  await updates.installInBackground(apk);
+}
+```
+
+- **Only a silent update.** It installs only when Android will not ask to
+  confirm (see [Silent updates](#silent-updates)): Android 12+, "Install
+  unknown apps" allowed, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` kept and a
+  recent enough `targetSdk`. When Android asks anyway, the plugin drops the
+  install, as for [`autoUpdate`](#updating-by-itself): a confirmation never
+  opens from the background. It returns `false`, and the APK stays
+  downloaded for the next start, which shows "Install" as without it.
+- **Only with the app closed.** An update ends the app, so it waits while a
+  screen of the app is open, even in the background or behind a screen that
+  is off, and while the app runs a foreground service; it returns `false`
+  then too. An app that stays open updates as before: with a tap, or with
+  `autoUpdate` after a check.
+- **A foreground service that never stops.** An app whose foreground service
+  runs all day, such as a push connection, would never count as closed, and
+  never update this way. `ignoreForegroundService: true` stops counting it:
+
+  ```dart
+  await updates.installInBackground(apk, ignoreForegroundService: true);
+  ```
+
+  The update then ends the service with the app. Turn it on only for a
+  service that starts again by itself after an update (on
+  `MY_PACKAGE_REPLACED`), as a push library's does, and whose work can stop
+  for the seconds the update takes. An open screen still counts. Off by
+  default.
+- **Nothing pops up.** Android ends the process to replace the app, so
+  `installInBackground` does not return, and the job ends with it. The app
+  is not reopened and no "tap to open" notification is posted, even with
+  [Reopening after the update](#reopening-after-the-update) set up: the next
+  start simply runs the new build.
+- **The retry.** WorkManager may count the job as stopped and run it again.
+  On the new build `checkForUpdate` returns `null`, and deletes the APK, so
+  the job does nothing.
+- **Failures.** An install Android refuses (another signing key, no room)
+  throws `UpdateException`, as `install` does, and the recipe does not retry
+  it; the next start shows "Install", and the failure after a tap.
 
 ## Fleet view
 
@@ -806,7 +904,9 @@ by itself (it assumes the floor stays two below the release after Android
 17, and takes the installed app's `targetSdk` for the update's); the
 publisher keeps the fourth. When one is missing it only downloads and waits
 for "Install", and when Android asks to confirm anyway, the plugin drops
-that install rather than show the confirmation unasked.
+that install rather than show the confirmation unasked. So does
+[`installInBackground`](#installing-with-the-app-closed), for a job that
+installs with the app closed.
 
 "Install unknown apps" can only be granted by the user, or when provisioning
 the device:
@@ -835,7 +935,11 @@ when the app holds **Display over other apps**, which the app has to declare
 (`SYSTEM_ALERT_WINDOW`) and the user, or `adb shell appops set <application id>
 SYSTEM_ALERT_WINDOW allow`, has to grant. On Android 13+ the notification
 needs the app's `POST_NOTIFICATIONS` permission. Only an update started by the
-app reopens it; `flutter run` or an APK installed by hand do not.
+app does either; `flutter run`, an APK installed by hand and an update
+[installed with the app closed](#installing-with-the-app-closed) do not. One
+[`autoUpdate`](#updating-by-itself) started does only when the app is on
+screen as it installs: after the person switched to another app during the
+download, the app must not jump back over it.
 
 The plugin does not declare the permission: not every app wants it. To have
 the app reopen, declare it in the app's manifest and let `UpdateGate` ask for

@@ -149,6 +149,16 @@ Widget _status(
         // The text says the same: one announcement, not two.
         ExcludeSemantics(child: _bar(context, t, _value(u), label)),
         const SizedBox(height: 8),
+        // UpdateGate.allowLaterWhileDownloading: the download goes on hidden.
+        if (u.later != null)
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(
+              style: t.laterButtonStyle,
+              onPressed: u.later,
+              child: Text(texts.later),
+            ),
+          ),
       ],
     );
   }
@@ -358,7 +368,7 @@ class _BannerState extends State<_Banner> {
           ?close,
         ],
       ),
-      _ => (Semantics(liveRegion: true, child: Text(label)), const <Widget>[]),
+      _ => (Semantics(liveRegion: true, child: Text(label)), [?close]),
     };
     return Stack(
       children: [
@@ -521,6 +531,7 @@ class _BannerState extends State<_Banner> {
             ),
           ),
         ),
+        ?close,
       ],
     };
     return Padding(

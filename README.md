@@ -151,7 +151,13 @@ required one replaces the app with a screen that cannot be dismissed. For a
 fleet of company phones, `autoUpdate: AutoUpdate.unmetered` starts the update
 without a tap on Wi-Fi, and a required one on any network; it installs by
 itself only when Android will not ask to confirm, and otherwise waits for
-"Install". To
+"Install". `allowLaterWhileDownloading` lets "Not now" hide a download that
+goes on, and `onCheckError` hands each failed check to the app's own
+telemetry. A
+[background job](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md#downloading-in-the-background)
+can download it ahead of time and, with `installInBackground`,
+[install it while the app is closed](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md#installing-with-the-app-closed),
+again only when Android will not ask. To
 restyle them, add an `UpdateGateTheme`; to draw your own UI, pass
 `bannerBuilder` and `requiredBuilder`.
 → [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md)
@@ -269,9 +275,10 @@ A hand edit in Supabase Studio is read leniently: `"12"` is accepted as build
 
 - **Android only.** On other platforms `checkForUpdate()` returns `null` and
   `UpdateGate` shows the app as it is.
-- **Android refuses downgrades.** The build number only grows. To roll back,
-  publish the previous code with a higher build number; until then, devices
-  that installed the bad build keep it. A
+- **Android refuses downgrades.** The build number only grows. `rollback
+  --to <build>` points `latest.json` back at an earlier build, so devices that have not
+  updated stop getting the bad one; those that installed it keep it until
+  you publish the fix with a higher build number. A
   [staged rollout](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md#staged-rollouts)
   (`--rollout 10`) gives a release to a share of the devices first, to raise,
   promote or halt.

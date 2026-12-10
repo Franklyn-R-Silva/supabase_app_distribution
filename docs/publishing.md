@@ -164,7 +164,9 @@ bucket and the testers of [private channels](supabase-setup.md#private-channels)
 [--bucket <name>]` prints the install link (see [First install](#first-install)).
 `rollout <percent>`, `promote` and `halt` raise, finish and stop a staged
 rollout (see [Staged rollouts](#staged-rollouts)); `promote --from <channel>`
-gives a channel's release to every device (see [Channels](#channels)).
+gives a channel's release to every device (see [Channels](#channels));
+`rollback --to <build>` points `latest.json` back at an earlier build (see
+[Rolling back](#rolling-back)).
 
 ## Options in pubspec.yaml
 
@@ -644,10 +646,43 @@ bad 13 halted or rolled back and still in the bucket, it publishes 14, so the
 devices that installed 13 get the fix too. The bad build's folder is never
 overwritten; `prune` deletes it once it is old enough.
 
-To stop a release already out to every device, by hand: in Supabase Studio,
-copy the previous build's whole `<semver>/<build>/release.json` over
-`latest.json` (editing only the top-level fields would leave apps reading
-`apks` on the bad build).
+To stop a release already out to every device, `rollback` points
+`latest.json` back at an earlier build:
+
+```sh
+dart run supabase_app_distribution rollback                     # list the builds below latest.json
+dart run supabase_app_distribution rollback --to 12 --dry-run   # what it would do
+dart run supabase_app_distribution rollback --to 12             # point latest.json at build 12
+```
+
+- **Which build.** `--to` is required. Nothing records which builds went to
+  every device, so the one right below `latest.json` may have gone only to a
+  [channel](#channels) or a halted rollout, as bad as the one being rolled
+  back. Without `--to`, it moves nothing and lists the builds below
+  `latest.json`, newest first, with the day each was published (the 10
+  newest; "no release.json" for a publish that stopped halfway, which cannot
+  be a target).
+- **What it writes.** That build's whole `release.json`, per-ABI APKs
+  included, over `latest.json`, with the same 60-second cache as a publish:
+  devices stop getting the bad build within about a minute. A copy uploaded
+  by hand in Supabase Studio is cached for an hour, so the fleet keeps
+  downloading the bad build for up to that long.
+- **The checks of a publish.** Before moving anything, it reads every APK of
+  that build back through its public URL with its size (a pruned build is
+  refused), refuses one signed with another key than `latest.json`'s, and
+  reads `latest.json` again right before writing, stopping with "changed
+  while this ran" when a publish moved it meanwhile. A `release.json` without
+  a signing key or package (published without apksigner or aapt2, or by
+  0.1.x) keeps those of `latest.json`, so the next publish still refuses
+  another key.
+- **Forced updates.** A `minSupportedBuild` of `latest.json` at or below the
+  build it goes back to stays, as after any publish. One above it is lowered
+  to that build, and the publisher says so: devices below it must still
+  update, now to the build rolled back to.
+- It sends the Realtime notice, as a publish does (`--no-notify` skips it),
+  and needs the publisher's credentials, even with `--dry-run`. It moves
+  production's `latest.json` only: not `candidate.json` (`halt` stops a
+  staged rollout) or a channel.
 
 ## When something fails
 
@@ -668,7 +703,8 @@ copy the previous build's whole `<semver>/<build>/release.json` over
   connection.
 - **"not a valid manifest"**: `latest.json` was edited by hand into something
   the apps cannot read either. In Supabase Studio, replace it with the last
-  good `<semver>/<build>/release.json`. Deleting it instead leaves devices
+  good `<semver>/<build>/release.json` (`rollback` cannot read the broken one
+  to find it). Deleting it instead leaves devices
   without a release until the next publish, which then takes the
   `minSupportedBuild` and signing key from the newest `release.json`.
 - **HTTP 409, "the file already exists"**: another publish of the same build

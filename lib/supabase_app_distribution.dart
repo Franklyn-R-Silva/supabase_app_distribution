@@ -14,6 +14,7 @@ export 'src/supabase_app_distribution.dart'
         lockHeartbeat,
         NeedsConfirmation,
         reopenAnswer,
-        reportFailure;
+        reportFailure,
+        updateStarts;
 export 'src/update_gate.dart';
 export 'src/update_gate_theme.dart';

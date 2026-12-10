@@ -84,8 +84,8 @@ jobs:
       # crashes on the old devices no leg here runs: every update did on
       # Android 7 (#102). Lint's NewApi check fails on it. In one leg, on the
       # Gradle its build warmed up, and after the emulator so that neither
-      # failure hides the other.
+      # failure hides the other. The plugin's JVM unit tests run here too.
       - name: Lint the plugin
         if: ${{ !cancelled() && matrix.expect == 'confirmation' }}
         working-directory: example/android
-        run: ./gradlew :supabase_app_distribution:lintDebug
+        run: ./gradlew :supabase_app_distribution:lintDebug :supabase_app_distribution:testDebugUnitTest
