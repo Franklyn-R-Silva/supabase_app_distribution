@@ -380,26 +380,35 @@ class Publisher {
       // Every build folder counts, not only the one latest.json names: after
       // a rollback, a deleted latest.json or a publish that stopped after
       // uploading, a higher one holds files devices may have installed. So
-      // do every private channel's: all channels share one sequence.
+      // do every private channel's: all channels share one sequence. Each
+      // with the bucket and folder its release.json is in.
       final builds = auth == null
           ? null
           : ([
-              ...await _builds(storage, folder),
+              for (final b in await _builds(storage, folder))
+                (path: b.path, build: b.build, at: storage, base: folder),
               if (privateStorage != null)
                 for (final c in await privateStorage.list(''))
                   if (c.size == null)
-                    ...await _builds(
+                    for (final b in await _builds(
                       privateStorage,
                       StorageLayout.privateFolder(folder, c.name),
-                    ),
+                    ))
+                      (
+                        path: b.path,
+                        build: b.build,
+                        at: privateStorage,
+                        base: StorageLayout.privateFolder(folder, c.name),
+                      ),
             ]..sort((a, b) => b.build.compareTo(a.build)));
       final newest = builds?.firstOrNull;
-      // latest.json deleted: the newest release.json still has the signing
-      // pin and the forced update, which must not be dropped.
+      // latest.json deleted: the newest release.json, a private channel's
+      // too, still has the signing pin and the forced update, which must not
+      // be dropped.
       for (final b in [if (published == null) ...?builds]) {
-        final path = '$folder/${b.path}/release.json';
+        final path = '${b.base}/${b.path}/release.json';
         // None in a publish that stopped before writing it.
-        final text = await storage.readPublic(path, signedIn: true);
+        final text = await b.at.readPublic(path, signedIn: true);
         if (text == null) continue;
         try {
           published = ReleaseManifest.decode(text);
