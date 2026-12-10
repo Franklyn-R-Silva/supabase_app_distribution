@@ -165,7 +165,7 @@ bucket and the testers of [private channels](supabase-setup.md#private-channels)
 `rollout <percent>`, `promote` and `halt` raise, finish and stop a staged
 rollout (see [Staged rollouts](#staged-rollouts)); `promote --from <channel>`
 gives a channel's release to every device (see [Channels](#channels));
-`rollback [--to <build>]` points `latest.json` back at an earlier build (see
+`rollback --to <build>` points `latest.json` back at an earlier build (see
 [Rolling back](#rolling-back)).
 
 ## Options in pubspec.yaml
@@ -650,16 +650,18 @@ To stop a release already out to every device, `rollback` points
 `latest.json` back at an earlier build:
 
 ```sh
-dart run supabase_app_distribution rollback --dry-run   # what it would do
-dart run supabase_app_distribution rollback             # the build right below latest.json
-dart run supabase_app_distribution rollback --to 12     # build 12
+dart run supabase_app_distribution rollback                     # list the builds below latest.json
+dart run supabase_app_distribution rollback --to 12 --dry-run   # what it would do
+dart run supabase_app_distribution rollback --to 12             # point latest.json at build 12
 ```
 
-- **Which build.** Without `--to`, the highest build folder below the one
-  `latest.json` names that has a `release.json`, so a publish that stopped
-  halfway is skipped. Nothing records which builds went to production, so
-  that may be a build published only to a [channel](#channels) or a halted
-  rollout: check it with `--dry-run`, or name the build with `--to`.
+- **Which build.** `--to` is required. Nothing records which builds went to
+  every device, so the one right below `latest.json` may have gone only to a
+  [channel](#channels) or a halted rollout, as bad as the one being rolled
+  back. Without `--to`, it moves nothing and lists the builds below
+  `latest.json`, newest first, with the day each was published (the 10
+  newest; "no release.json" for a publish that stopped halfway, which cannot
+  be a target).
 - **What it writes.** That build's whole `release.json`, per-ABI APKs
   included, over `latest.json`, with the same 60-second cache as a publish:
   devices stop getting the bad build within about a minute. A copy uploaded
@@ -669,10 +671,14 @@ dart run supabase_app_distribution rollback --to 12     # build 12
   that build back through its public URL with its size (a pruned build is
   refused), refuses one signed with another key than `latest.json`'s, and
   reads `latest.json` again right before writing, stopping with "changed
-  while this ran" when a publish moved it meanwhile.
+  while this ran" when a publish moved it meanwhile. A `release.json` without
+  a signing key or package (published without apksigner or aapt2, or by
+  0.1.x) keeps those of `latest.json`, so the next publish still refuses
+  another key.
 - **Forced updates.** A `minSupportedBuild` of `latest.json` at or below the
-  build it goes back to stays, as after any publish; one above it forced the
-  bad build itself, so it is dropped and the publisher says so.
+  build it goes back to stays, as after any publish. One above it is lowered
+  to that build, and the publisher says so: devices below it must still
+  update, now to the build rolled back to.
 - It sends the Realtime notice, as a publish does (`--no-notify` skips it),
   and needs the publisher's credentials, even with `--dry-run`. It moves
   production's `latest.json` only: not `candidate.json` (`halt` stops a

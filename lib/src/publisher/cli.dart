@@ -82,12 +82,12 @@ Usage, from the root of the Flutter app:
   dart run supabase_app_distribution halt [--dry-run]
                                                  stop it; devices that
                                                  installed it keep it
-  dart run supabase_app_distribution rollback [--to <build>] [--dry-run]
+  dart run supabase_app_distribution rollback --to <build> [--dry-run]
                                                  point latest.json back at an
-                                                 earlier build (default: the
-                                                 one right below); devices
-                                                 that installed the newer one
-                                                 keep it
+                                                 earlier build (without --to,
+                                                 list them); devices that
+                                                 installed the newer one keep
+                                                 it
   dart run supabase_app_distribution status      which build the devices run
                                                  and which updates failed
                                                  (apps with reportCheckIns)
@@ -1654,13 +1654,14 @@ class Publisher {
     }
   }
 
-  /// `rollback [--to <build>]`: points latest.json back at the release.json
-  /// of an earlier build, by default the one right below it, with the short
-  /// cache of a publish. Builds and uploads no APK.
+  /// `rollback --to <build>`: points latest.json back at the release.json of
+  /// an earlier build, with the short cache of a publish. Builds and uploads
+  /// no APK.
   ///
-  /// shortcut: production's latest.json only, and the build right below may
-  /// have gone only to a channel or a halted rollout (nothing records which
-  /// builds production had); add channels if one ever needs a rollback.
+  /// --to is required: nothing records which builds production had, and the
+  /// one right below may have gone only to a channel or a halted rollout.
+  /// shortcut: production's latest.json only; add channels if one ever needs
+  /// a rollback.
   Future<void> _rollback(Set<String> flags, Map<String, String> options) async {
     final to = _positiveInt(options['--to'], '--to');
     final app = _loadApp(options);
@@ -1680,18 +1681,42 @@ class Publisher {
           'exist.',
         );
       }
+      final below = [
+        for (final b in await _builds(storage, folder))
+          if (b.build < latest.build) b,
+      ];
+      if (to == null && below.isEmpty) {
+        throw PublishException(
+          'No build is below latest.json (${latest.version}): nothing to roll '
+          'back to.',
+        );
+      }
+      if (to == null) {
+        // shortcut: the 10 newest, one read each; page it if anyone keeps
+        // more and needs an older one listed.
+        final listed = [
+          for (final b in below.take(10))
+            await _describe(storage, folder, b.path),
+        ];
+        throw PublishException(
+          'rollback needs --to <build>: nothing records which builds went to '
+          'every device, and\nthe one right below may have gone only to a '
+          'channel or a halted rollout. Builds below\nlatest.json '
+          '(${latest.version}), newest first:\n${listed.join('\n')}\n'
+          'Check one with `rollback --to <build> --dry-run`.',
+        );
+      }
       ReleaseManifest? target;
-      for (final b in await _builds(storage, folder)) {
-        if (b.build >= latest.build || (to != null && b.build != to)) continue;
+      for (final b in below) {
+        if (b.build != to) continue;
         // None in a publish that stopped before writing it.
         target = await _manifest(storage, '$folder/${b.path}/release.json');
         if (target != null) break;
       }
       if (target == null) {
         throw PublishException(
-          'No build${to == null ? '' : ' $to'} below latest.json '
-          '(${latest.version}) has a release.json in '
-          '${storage.bucket}/$folder.',
+          'No build $to below latest.json (${latest.version}) has a '
+          'release.json in ${storage.bucket}/$folder.',
         );
       }
       out.writeln('latest.json: ${latest.version}; back to ${target.version}.');
@@ -1711,14 +1736,14 @@ class Publisher {
           'changes the key.',
         );
       }
-      // A forced update stays, as after any publish, unless it forces a build
-      // being rolled back: no floor above the release devices are sent to.
+      // A forced update stays, as after any publish, lowered only to the
+      // build devices are sent to: dropping it would free the builds below.
       final floor = latest.minSupportedBuild;
-      final kept = floor != null && floor <= target.build ? floor : null;
+      final kept = floor != null && floor > target.build ? target.build : floor;
       if (floor != kept) {
         out.writeln(
           'minSupportedBuild $floor of latest.json is above ${target.build}, '
-          'so it is dropped.',
+          'so it becomes ${target.build}.',
         );
       }
       final rolled = ReleaseManifest.fromJson({
@@ -1727,6 +1752,11 @@ class Publisher {
           requested: target.minSupportedBuild,
           published: kept,
         ),
+        // A release.json without them (no apksigner or aapt2, or 0.1.x) must
+        // not drop the pins: the next publish would take any key or package.
+        'signingCertSha256':
+            target.signingCertSha256 ?? latest.signingCertSha256,
+        'packageName': target.packageName ?? latest.packageName,
       });
       // As a publish, before the pointer moves: a pruned or half-kept APK
       // would fail the download on every device.
@@ -1773,6 +1803,20 @@ class Publisher {
       await _notify(storage, folder, flags);
     } finally {
       storage.close();
+    }
+  }
+
+  /// One line of rollback's list: the build folder [path] of [folder], as
+  /// `<semver>+<build>`, with the day its release.json says it was published.
+  Future<String> _describe(Storage storage, String folder, String path) async {
+    final shown = '  ${path.replaceFirst('/', '+')}';
+    try {
+      final release = await _manifest(storage, '$folder/$path/release.json');
+      if (release == null) return '$shown  (no release.json)';
+      // The day as written, YYYY-MM-DD in the publisher's time zone.
+      return '$shown  ${release.toJson()['publishedAt'] ?? 'no date'}';
+    } on PublishException {
+      return '$shown  (release.json unreadable)';
     }
   }
 

@@ -275,8 +275,8 @@ A hand edit in Supabase Studio is read leniently: `"12"` is accepted as build
 
 - **Android only.** On other platforms `checkForUpdate()` returns `null` and
   `UpdateGate` shows the app as it is.
-- **Android refuses downgrades.** The build number only grows. `rollback`
-  points `latest.json` back at an earlier build, so devices that have not
+- **Android refuses downgrades.** The build number only grows. `rollback
+  --to <build>` points `latest.json` back at an earlier build, so devices that have not
   updated stop getting the bad one; those that installed it keep it until
   you publish the fix with a higher build number. A
   [staged rollout](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/publishing.md#staged-rollouts)

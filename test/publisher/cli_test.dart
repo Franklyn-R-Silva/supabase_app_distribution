@@ -2202,8 +2202,8 @@ supabase_app_distribution:
       }
     }
 
-    test('points latest.json at the release.json right below, with the short '
-        'cache, drops a forced update of the bad build, and tells the '
+    test('points latest.json at the release.json of --to, with the short '
+        'cache, lowers a forced update of the bad build to it, and tells the '
         'apps', () async {
       await publishBuilds(1);
       final good = fake.manifest('$base/1.0.0/3/release.json');
@@ -2211,14 +2211,22 @@ supabase_app_distribution:
       expect(await run(['--notes', 'x', '--mandatory']), 0, reason: '$err');
       expect(fake.manifest(latestKey).minSupportedBuild, 4);
 
-      expect(await run(['rollback']), 0, reason: '$err');
-      expect(fake.manifest(latestKey).toJson(), good.toJson());
+      expect(await run(['rollback', '--to', '3']), 0, reason: '$err');
+      // Devices below 3 must still update, to 3 now; dropping the floor
+      // would free them.
+      expect(fake.manifest(latestKey).toJson(), {
+        ...good.toJson(),
+        'minSupportedBuild': 3,
+      });
       expect(fake.cacheControls[latestKey], 'max-age=60');
       expect(
         out.toString(),
         allOf(
           contains('latest.json: 1.0.0+4; back to 1.0.0+3.'),
-          contains('minSupportedBuild 4 of latest.json is above 3'),
+          contains(
+            'minSupportedBuild 4 of latest.json is above 3, so it '
+            'becomes 3.',
+          ),
           contains('Rolled back to 1.0.0+3.'),
         ),
       );
@@ -2229,19 +2237,67 @@ supabase_app_distribution:
       expect(fake.manifest(latestKey).build, 5);
     });
 
-    test('keeps a forced update at or below the build it goes back to, and '
-        'skips a build without release.json', () async {
+    test('without --to, lists the builds below with their day and moves '
+        'nothing; a forced update at or below the target stays', () async {
       await publishBuilds(1);
       await publishBuilds(1, extra: ['--mandatory']);
       await publishBuilds(2);
       // A publish of 5 that stopped before writing release.json.
       fake.objects.remove('$base/1.0.0/5/release.json');
+      final day = fake.manifest(latestKey).toJson()['publishedAt'];
+      final before = fake.objects[latestKey];
 
-      expect(await run(['rollback', '--no-notify']), 0, reason: '$err');
+      expect(await run(['rollback']), 1);
+      expect(fake.objects[latestKey], before);
+      expect(
+        err.toString(),
+        allOf(
+          contains('rollback needs --to <build>'),
+          contains(
+            '(1.0.0+6), newest first:\n'
+            '  1.0.0+5  (no release.json)\n'
+            '  1.0.0+4  $day\n'
+            '  1.0.0+3  $day\n',
+          ),
+        ),
+      );
+      expect(await run(['rollback', '--to', '5']), 1);
+      expect(err.toString(), contains('No build 5 below latest.json'));
+
+      expect(
+        await run(['rollback', '--to', '4', '--no-notify']),
+        0,
+        reason: '$err',
+      );
       final latest = fake.manifest(latestKey);
       expect(latest.version, '1.0.0+4');
       expect(latest.minSupportedBuild, 4);
       expect(fake.broadcasts, hasLength(4));
+
+      fake.objects.removeWhere((key, _) => key.startsWith('$base/1.0.0/3/'));
+      expect(await run(['rollback']), 1);
+      expect(err.toString(), contains('No build is below latest.json'));
+    });
+
+    test('keeps the signing key and package of latest.json when the target '
+        'has none', () async {
+      await publishBuilds(2);
+      // Published without apksigner and aapt2, or by 0.1.x.
+      const releaseKey = '$base/1.0.0/3/release.json';
+      final bare = fake.manifest(releaseKey).toJson()
+        ..remove('signingCertSha256')
+        ..remove('packageName');
+      fake.objects[releaseKey] = utf8.encode(
+        ReleaseManifest.fromJson(bare).encode(),
+      );
+
+      expect(await run(['rollback', '--to', '3']), 0, reason: '$err');
+      final latest = fake.manifest(latestKey);
+      expect(latest.signingCertSha256, keyA);
+      expect(latest.packageName, folder);
+      // So the next publish still refuses another key.
+      expect(await run(['--notes', 'x'], cert: keyB), 1);
+      expect(err.toString(), contains('DIFFERENT key'));
     });
 
     test('--to goes to that build, and only below latest.json', () async {
@@ -2269,7 +2325,11 @@ supabase_app_distribution:
           key: [...value],
       };
       final before = snapshot();
-      expect(await run(['rollback', '--dry-run']), 0, reason: '$err');
+      expect(
+        await run(['rollback', '--to', '3', '--dry-run']),
+        0,
+        reason: '$err',
+      );
       expect(fake.objects, before);
       expect(
         out.toString(),
@@ -2282,7 +2342,7 @@ supabase_app_distribution:
       // Pruned by hand.
       const apk = '$base/1.0.0/3/app-release.apk';
       final bytes = fake.objects.remove(apk)!;
-      expect(await run(['rollback']), 1);
+      expect(await run(['rollback', '--to', '3']), 1);
       expect(err.toString(), contains('NOT reachable'));
       fake.objects[apk] = bytes;
 
@@ -2294,7 +2354,7 @@ supabase_app_distribution:
           'signingCertSha256': keyB,
         }).encode(),
       );
-      expect(await run(['rollback']), 1);
+      expect(await run(['rollback', '--to', '3']), 1);
       expect(err.toString(), contains('DIFFERENT key'));
       fake.objects[releaseKey] = release;
 
@@ -2307,13 +2367,13 @@ supabase_app_distribution:
           }).encode(),
         );
       };
-      expect(await run(['rollback']), 1);
+      expect(await run(['rollback', '--to', '3']), 1);
       expect(err.toString(), contains('changed while this ran'));
       expect(fake.manifest(latestKey).build, 5);
       expect(fake.broadcasts, hasLength(2));
 
       fake.objects.remove(latestKey);
-      expect(await run(['rollback']), 1);
+      expect(await run(['rollback', '--to', '3']), 1);
       expect(err.toString(), contains('Nothing to roll back'));
     });
 
