@@ -151,7 +151,11 @@ required one replaces the app with a screen that cannot be dismissed. For a
 fleet of company phones, `autoUpdate: AutoUpdate.unmetered` starts the update
 without a tap on Wi-Fi, and a required one on any network; it installs by
 itself only when Android will not ask to confirm, and otherwise waits for
-"Install". To
+"Install". A
+[background job](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md#downloading-in-the-background)
+can download it ahead of time and, with `installInBackground`,
+[install it while the app is closed](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md#installing-with-the-app-closed),
+again only when Android will not ask. To
 restyle them, add an `UpdateGateTheme`; to draw your own UI, pass
 `bannerBuilder` and `requiredBuilder`.
 → [In-app updates](https://github.com/Franklyn-R-Silva/supabase_app_distribution/blob/main/docs/in-app-updates.md)
