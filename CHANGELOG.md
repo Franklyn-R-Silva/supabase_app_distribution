@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### New features
+
+- `dart run supabase_app_distribution rollback` points `latest.json` back at the `release.json` of the build right below it, or of `--to <build>`, with the 60-second cache of a publish instead of the hour of a copy uploaded in Supabase Studio. Before moving anything it reads every APK of that build back through its public URL, refuses a release signed with another key, and reads `latest.json` again right before writing; a `minSupportedBuild` that forced a build being rolled back is dropped, one at or below the target stays. It skips a build folder without `release.json`, takes `--dry-run` and `--no-notify`, sends the Realtime notice, and moves production's `latest.json` only. `--to` without `rollback` is refused instead of publishing. docs/publishing.md, "Rolling back" (#127).
+- `UpdateGate(onCheckError: ...)` gets the error of each automatic check that fails, such as a `latest.json` broken by hand (`UpdateFailure.invalidManifest`), for the app's own telemetry; the gate stays quiet either way. Without it, the gate only prints the error in debug builds, as before (#126).
+- `UpdateGate(allowLaterWhileDownloading: true)` offers "Not now" while an optional update downloads, in every layout: the download goes on behind the hidden banner, which comes back once the APK is ready and waits for "Install", never installing by itself. With it, an update the app starts through `download()` or `install()` on the same `SupabaseAppDistribution`, say from a settings screen, brings back a banner hidden with "Not now". Off by default: a download has no "Not now", as before. `UpdateState.later` is then set while downloading too (#128).
+
 ## 0.3.0
 
 ### New features
