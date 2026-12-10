@@ -11,7 +11,12 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase/supabase.dart';
 import 'package:supabase_app_distribution/src/supabase_app_distribution.dart'
-    show NeedsConfirmation, installSilently, lockHeartbeat, reportFailure;
+    show
+        NeedsConfirmation,
+        installSilently,
+        lockHeartbeat,
+        reportFailure,
+        updateStarts;
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 
 const _channel = MethodChannel('supabase_app_distribution');
@@ -1261,6 +1266,20 @@ void main() {
       await distribution.install(File('/cache/update.apk'));
       expect(calls.single.method, 'install');
       expect(calls.single.arguments, {'path': '/cache/update.apk'});
+    });
+
+    test('download and install tell UpdateGate an update started', () async {
+      final started = <SupabaseAppDistribution>[];
+      final listening = updateStarts.stream.listen(started.add);
+      addTearDown(listening.cancel);
+      await distribution.install(File('/cache/update.apk'));
+      // Refused before any request, but started all the same.
+      await expectLater(
+        distribution.download(_release(sha: 'not a digest')),
+        throwsA(isA<UpdateException>()),
+      );
+      await pumpEventQueue();
+      expect(started, [distribution, distribution]);
     });
 
     test(

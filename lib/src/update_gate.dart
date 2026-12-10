@@ -162,6 +162,8 @@ class UpdateGate extends StatefulWidget {
     this.checkEvery,
     this.listenForReleases = false,
     this.autoUpdate = AutoUpdate.off,
+    this.onCheckError,
+    this.allowLaterWhileDownloading = false,
   });
 
   /// Where the releases come from.
@@ -269,6 +271,31 @@ class UpdateGate extends StatefulWidget {
   /// the app restarts; nor is an update hidden with "Not now".
   final AutoUpdate autoUpdate;
 
+  /// Called with the error of each automatic check that fails, for the app's
+  /// own logs or telemetry; `null` (the default) only prints it in debug.
+  ///
+  /// The gate stays quiet either way and the next check tries again. The
+  /// error is usually an [UpdateException]: [UpdateFailure.network] is
+  /// routine without signal, while [UpdateFailure.invalidManifest] means a
+  /// `latest.json` the whole fleet cannot read, such as one broken by a hand
+  /// edit.
+  final void Function(Object error)? onCheckError;
+
+  /// Whether "Not now" also hides the banner of an optional update while it
+  /// downloads; `false` (the default) offers it only before and after.
+  ///
+  /// The download goes on behind the hidden banner, which comes back once
+  /// the APK is ready, saying so, and waits for "Install": an update hidden
+  /// with "Not now" never installs by itself, so no system confirmation
+  /// opens over the app unasked, and a silent update ([autoUpdate]) does not
+  /// close it.
+  ///
+  /// With it on, an update the app starts outside the gate through
+  /// [SupabaseAppDistribution.download] or [SupabaseAppDistribution.install]
+  /// on the same [distribution], say from a settings screen, brings back a
+  /// banner hidden with "Not now".
+  final bool allowLaterWhileDownloading;
+
   @override
   State<UpdateGate> createState() => _UpdateGateState();
 }
@@ -324,7 +351,9 @@ final class UpdateState {
   final VoidCallback update;
 
   /// Hides the banner until a newer build or the next start; `null` for a
-  /// required update and while downloading or installing.
+  /// required update, while installing, and while downloading unless
+  /// [UpdateGate.allowLaterWhileDownloading] (the banner then comes back once
+  /// the download ends).
   final VoidCallback? later;
 
   /// Whether the APK of [release] is already downloaded, for example by a
@@ -358,9 +387,20 @@ class _UpdateGateState extends State<UpdateGate> {
   StreamSubscription<void>? _notices;
   Timer? _noticeCheck;
 
+  // Updates started outside the gate, which bring back a hidden banner.
+  late final StreamSubscription<SupabaseAppDistribution> _starts;
+
   @override
   void initState() {
     super.initState();
+    _starts = updateStarts.stream.listen((d) {
+      if (mounted &&
+          widget.allowLaterWhileDownloading &&
+          identical(d, widget.distribution) &&
+          _dismissedBuild != null) {
+        setState(() => _dismissedBuild = null);
+      }
+    });
     // On return from the background, and on a timer only when the app asks
     // (checkEvery): people reopen apps all day long, and a timer would keep
     // fetching the same file while the app sits open. onShow, not onResume:
@@ -397,6 +437,7 @@ class _UpdateGateState extends State<UpdateGate> {
     _timer?.cancel();
     _noticeCheck?.cancel();
     _unlisten();
+    _starts.cancel();
     _lifecycle.dispose();
     super.dispose();
   }
@@ -499,6 +540,7 @@ class _UpdateGateState extends State<UpdateGate> {
       // every start teaches people to ignore warnings. The next resume
       // tries again.
       debugPrint('supabase_app_distribution: update check failed: $e');
+      if (mounted) widget.onCheckError?.call(e);
     } finally {
       if (mounted && !_checked) setState(() => _checked = true);
     }
@@ -539,11 +581,15 @@ class _UpdateGateState extends State<UpdateGate> {
     try {
       final d = widget.distribution;
       final apk = await d.download(release, onProgress: _onProgress);
-      if (!install) {
+      // Hidden with "Not now" meanwhile (allowLaterWhileDownloading): back,
+      // ready, and waiting for "Install" rather than installing unasked.
+      final hidden = !_required && _dismissedBuild == release.build;
+      if (!install || hidden) {
         if (mounted) {
           setState(() {
             _step = UpdateStep.idle;
             _downloaded = true;
+            if (hidden) _dismissedBuild = null;
           });
         }
         return;
@@ -674,11 +720,16 @@ class _UpdateGateState extends State<UpdateGate> {
   bool get _inProgress =>
       _step == UpdateStep.downloading || _step == UpdateStep.installing;
 
+  bool get _laterWhileDownloading =>
+      widget.allowLaterWhileDownloading && _step == UpdateStep.downloading;
+
   void _later() {
-    if (!mounted || _release == null || _inProgress) return;
+    final downloading = _laterWhileDownloading;
+    if (!mounted || _release == null || (_inProgress && !downloading)) return;
     setState(() {
       _dismissedBuild = _release!.build;
-      _step = UpdateStep.idle;
+      // The download goes on behind the hidden banner.
+      if (!downloading) _step = UpdateStep.idle;
     });
   }
 
@@ -689,8 +740,11 @@ class _UpdateGateState extends State<UpdateGate> {
     error: _step == UpdateStep.failed ? _error : null,
     update: _update,
     // A required update has no "later": that is what required means. Nor does
-    // a running one: install() would still run after the banner is gone.
-    later: _required || _inProgress ? null : _later,
+    // a running one: install() would still run after the banner is gone,
+    // unless the app lets a download go on hidden, which then skips it.
+    later: _required || (_inProgress && !_laterWhileDownloading)
+        ? null
+        : _later,
     downloaded: _downloaded,
   );
 }

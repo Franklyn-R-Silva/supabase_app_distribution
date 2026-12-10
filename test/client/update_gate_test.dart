@@ -227,6 +227,35 @@ void main() {
     expect(find.text('Update required'), findsOneWidget);
   });
 
+  testWidgets('a failed check stays quiet, and reaches onCheckError when '
+      'set', (tester) async {
+    const broken = UpdateException(
+      UpdateFailure.invalidManifest,
+      'Not a release manifest.',
+    );
+    final errors = <Object>[];
+    // Without the callback first: as before it, nothing to see or catch.
+    for (final onCheckError in [null, errors.add]) {
+      final fake = FakeDistribution(fakeRelease())..checking = Completer();
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => UpdateGate(
+            key: ObjectKey(fake),
+            distribution: fake,
+            onCheckError: onCheckError,
+            child: child!,
+          ),
+          home: const Scaffold(body: Text('app')),
+        ),
+      );
+      fake.checking!.completeError(broken);
+      await tester.pump();
+      expect(find.text('app'), findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
+    }
+    expect(errors, [broken]);
+  });
+
   testWidgets('a failure explains itself and offers to try again', (
     tester,
   ) async {

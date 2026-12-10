@@ -165,7 +165,8 @@ notice (see [Publishing](publishing.md#options)).
 
 - **Optional update**: a banner below the app with the version, size, notes,
   "Update" and "Not now". "Not now" hides it until a newer release or the next
-  start. While downloading, the banner shows the progress. When the APK is
+  start. While downloading, the banner shows the progress, with no "Not now"
+  unless [`allowLaterWhileDownloading`](#not-now-during-a-download) is on. When the APK is
   already downloaded ([in the background](#downloading-in-the-background)),
   the banner says it is ready to install, and its button, "Install" (on the
   required screen too), installs it at once.
@@ -189,6 +190,23 @@ notice (see [Publishing](publishing.md#options)).
 - **Failures**: an automatic check that fails (no signal, server down) stays
   silent and is retried on the next resume, or after `checkEvery`. A failed
   download or install shows why, and "Try again".
+
+To send each failed check to the app's own logs or telemetry, pass
+`onCheckError`. The gate stays quiet either way, and the next check tries
+again:
+
+```dart
+builder: (context, child) => UpdateGate(
+  distribution: updates,
+  onCheckError: (error) => telemetry.record('update_check_failed', error),
+  child: child!,
+),
+```
+
+The error is usually an `UpdateException`: `UpdateFailure.network` is routine
+without signal, while `UpdateFailure.invalidManifest` is a `latest.json` no
+device can read, such as one broken by a hand edit. Without `onCheckError`,
+the gate only prints it in debug builds.
 
 The built-in UI uses the app's Material theme, announces progress and
 failures to screen readers, and reflows with large text. To change its look,
@@ -246,6 +264,32 @@ the only way out is to download it.
 - A silent update closes the app to replace it; see
   [Reopening after the update](#reopening-after-the-update) to have it open
   again by itself.
+
+### "Not now" during a download
+
+By default the banner offers "Not now" before and after a download, not
+during it: a hidden download would still install, so Android's confirmation,
+or a silent update closing the app, would come out of nowhere. With
+`allowLaterWhileDownloading`, "Not now" hides it while it downloads too:
+
+```dart
+builder: (context, child) => UpdateGate(
+  distribution: updates,
+  allowLaterWhileDownloading: true,
+  child: child!,
+),
+```
+
+- **The download goes on** behind the hidden banner. Once the APK is ready,
+  the banner comes back, says the update is ready to install, and waits for
+  "Install": an update hidden this way never installs by itself, with
+  [`autoUpdate`](#updating-by-itself) too.
+- A download that fails meanwhile stays hidden until the next start, as
+  after any "Not now". A required update still has no "Not now".
+- **An update started elsewhere** in the app, through `download()` or
+  `install()` on the same `SupabaseAppDistribution`, say from a settings
+  screen, brings back a banner hidden with "Not now". Without the option it
+  stays hidden until a newer release or the next start, as before.
 
 ### Texts
 
@@ -457,7 +501,7 @@ UpdateGate(
 | `percent` | Download progress while `downloading`; `null` when the size is unknown |
 | `error` | Why it failed, usually an `UpdateException`; set only when `failed` |
 | `update()` | Downloads and installs, or tries again after a failure; does nothing while downloading or installing |
-| `later()` | Hides the banner until a newer build or the next start; `null` for a required update and while downloading or installing |
+| `later()` | Hides the banner until a newer build or the next start; `null` for a required update, while installing, and while downloading unless `allowLaterWhileDownloading` (the banner then comes back once the download ends) |
 | `downloaded` | The APK is already downloaded, for example [in the background](#downloading-in-the-background): `update()` installs it without downloading it again |
 
 ```dart

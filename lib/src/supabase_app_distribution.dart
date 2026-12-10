@@ -482,6 +482,7 @@ class SupabaseAppDistribution {
     ReleaseManifest release, {
     void Function(int received, int total)? onProgress,
   }) async {
+    updateStarts.add(this);
     release = _forDevice(release, await _info);
     final abis = (await _info)['supportedAbis'] as List<Object?>? ?? const [];
     // Before downloading: the top-level APK would not install either.
@@ -807,6 +808,7 @@ class SupabaseAppDistribution {
     if (!_isAndroid) {
       throw UnsupportedError('Only an Android app can install an APK.');
     }
+    updateStarts.add(this);
     try {
       // The answer comes from a system broadcast; one that never arrives must
       // not leave the update stuck at "installing".
@@ -1056,6 +1058,12 @@ class SupabaseAppDistribution {
 /// shorten it.
 @visibleForTesting
 Duration lockHeartbeat = const Duration(seconds: 15);
+
+/// Each distribution whose [SupabaseAppDistribution.download] or
+/// [SupabaseAppDistribution.install] is called, for
+/// `UpdateGate.allowLaterWhileDownloading`; package-internal, hidden from the
+/// export.
+final updateStarts = StreamController<SupabaseAppDistribution>.broadcast();
 
 /// Where `UpdateGate.askToReopen` keeps its answer; package-internal, hidden
 /// from the export.
