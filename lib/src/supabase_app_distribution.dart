@@ -811,7 +811,10 @@ class SupabaseAppDistribution {
       // The answer comes from a system broadcast; one that never arrives must
       // not leave the update stuck at "installing".
       await _channel
-          .invokeMethod<void>('install', {'path': apk.path})
+          .invokeMethod<void>('install', {
+            'path': apk.path,
+            if (Zone.current[_silentOnly] == true) 'silentOnly': true,
+          })
           .timeout(const Duration(minutes: 5));
     } on TimeoutException {
       throw const UpdateException(
@@ -819,6 +822,7 @@ class SupabaseAppDistribution {
         'The installer did not answer. Try again.',
       );
     } on PlatformException catch (e) {
+      if (e.code == 'NEEDS_CONFIRMATION') throw const NeedsConfirmation();
       final text = '${e.code} ${e.message}';
       // The code is stable across Android versions; the sentence around it
       // is not.
@@ -1088,6 +1092,24 @@ Future<bool> isNetworkMetered() => _ask('isNetworkMetered', orElse: true);
 /// package-internal, hidden from the export. `false` when the plugin cannot
 /// tell.
 Future<bool> canUpdateSilently() => _ask('canUpdateSilently', orElse: false);
+
+/// What [installSilently] throws when Android would have asked to confirm the
+/// update: the plugin dropped it instead. Package-internal, hidden from the
+/// export.
+class NeedsConfirmation implements Exception {
+  /// Creates the exception.
+  const NeedsConfirmation();
+}
+
+final _silentOnly = Object();
+
+/// [SupabaseAppDistribution.install] for `UpdateGate.autoUpdate`, except that
+/// an update Android would ask to confirm is dropped and [NeedsConfirmation]
+/// thrown; package-internal, hidden from the export.
+// Through a zone, not a parameter: install()'s signature is public, and
+// hand-written fakes implement it.
+Future<void> installSilently(SupabaseAppDistribution d, File apk) =>
+    runZoned(() => d.install(apk), zoneValues: {_silentOnly: true});
 
 Future<bool> _ask(String method, {required bool orElse}) async {
   try {

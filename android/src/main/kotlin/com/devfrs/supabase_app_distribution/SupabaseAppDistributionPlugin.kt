@@ -53,6 +53,9 @@ class SupabaseAppDistributionPlugin :
     private var pendingSettings: MethodChannel.Result? = null
     private var pendingReopen: MethodChannel.Result? = null
     private var pendingInstall: MethodChannel.Result? = null
+
+    // UpdateGate.autoUpdate's install: a confirmation is dropped, not shown.
+    private var silentOnly = false
     private val statusListener: (Intent) -> Unit = { onInstallStatus(it) }
 
     // Set on the worker thread, read on the main thread.
@@ -99,7 +102,7 @@ class SupabaseAppDistributionPlugin :
             "openInstallSettings" -> openInstallSettings(result)
             "canReopenAfterUpdate" -> result.success(canReopenAfterUpdate())
             "openReopenSettings" -> openReopenSettings(result)
-            "install" -> install(call.argument<String>("path"), result)
+            "install" -> install(call.argument<String>("path"), call.argument<Boolean>("silentOnly") == true, result)
             "isNetworkMetered" -> result.success(isNetworkMetered())
             "canUpdateSilently" -> result.success(canUpdateSilently())
             else -> result.notImplemented()
@@ -172,6 +175,7 @@ class SupabaseAppDistributionPlugin :
 
     // The conditions of the class comment the app can see; the signing key is
     // the publisher's to keep. The installed targetSdk stands for the update's.
+    // Only a pre-filter: a wrong guess ends in NEEDS_CONFIRMATION, not a dialog.
     private fun canUpdateSilently(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             canRequestInstalls() &&
@@ -242,7 +246,7 @@ class SupabaseAppDistributionPlugin :
         return true
     }
 
-    private fun install(path: String?, result: MethodChannel.Result) {
+    private fun install(path: String?, silentOnly: Boolean, result: MethodChannel.Result) {
         val apk = path?.let(::File)
         if (apk == null || !apk.isFile) {
             result.error("NO_FILE", "There is no APK at $path.", null)
@@ -252,6 +256,7 @@ class SupabaseAppDistributionPlugin :
         // answered now instead of being orphaned.
         finishInstall("REPLACED", "Another installation started before this one finished.")
         pendingInstall = result
+        this.silentOnly = silentOnly
         UpdateReceiver.statusListener = statusListener
         worker.execute {
             try {
@@ -321,6 +326,14 @@ class SupabaseAppDistributionPlugin :
             // A silent-update condition is missing (always before Android 12):
             // the system hands back its confirmation screen to show.
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                // A confirmation no tap asked for looks like a scam: the app
+                // offers "Install" instead, and that tap installs again.
+                if (silentOnly) {
+                    runCatching { context.packageManager.packageInstaller.abandonSession(id) }
+                    UpdateReceiver.clearReopen(context)
+                    finishInstall("NEEDS_CONFIRMATION", "Android asked to confirm the update.")
+                    return
+                }
                 val confirm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                 } else {

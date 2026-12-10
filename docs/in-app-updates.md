@@ -224,17 +224,25 @@ the only way out is to download it.
   removed), the gate only downloads the APK; the banner, or the required
   screen, then says it is ready to install and waits for "Install". A system
   confirmation that opens with no tap looks like a scam, and people refuse
-  it. The banner shows the download's progress either way.
+  it. The gate's guess is only a first filter: when Android asks to confirm
+  after all (a newer Android raising the `targetSdk` floor, say), the
+  plugin drops that install instead of showing the confirmation, and the
+  gate waits for "Install" the same way. The banner shows the download's
+  progress either way.
 - **The network.** Android says whether the active network is metered
   (`ConnectivityManager.isActiveNetworkMetered`): a Wi-Fi hotspot marked as
   metered counts as mobile data, and no network, or an answer the gate cannot
-  get, counts as metered.
-- **No loops.** An automatic update that fails for a reason other than the
-  network (a lost connection or a truncated download is tried again on the
-  next check), or whose install comes back because Android asked to confirm
-  after all, is not started again by itself for that build until the app
-  restarts: the button still works. "Not now" stops it for that build until
-  the next start too. A newer build starts by itself again.
+  get, counts as metered. So does Wi-Fi under a VPN app that targets Android
+  10+ and does not call `VpnService.Builder.setMetered(false)`, which Android
+  then treats as metered: with an always-on VPN, `AutoUpdate.unmetered`
+  never starts an optional update by itself, and `AutoUpdate.always` does.
+- **No loops.** A lost connection fails quietly, as a failed check does: the
+  banner or the required screen shows "Update", and the next check tries
+  again. Any other failure of an automatic update (shown with "Try again"),
+  or an install that comes back, is not started again by itself for that
+  build until the app restarts: the button still works. "Not now" stops it
+  for that build until the next start too. A newer build starts by itself
+  again.
 - A silent update closes the app to replace it; see
   [Reopening after the update](#reopening-after-the-update) to have it open
   again by itself.
@@ -797,7 +805,8 @@ still works:
 by itself (it assumes the floor stays two below the release after Android
 17, and takes the installed app's `targetSdk` for the update's); the
 publisher keeps the fourth. When one is missing it only downloads and waits
-for "Install".
+for "Install", and when Android asks to confirm anyway, the plugin drops
+that install rather than show the confirmation unasked.
 
 "Install unknown apps" can only be granted by the user, or when provisioning
 the device:

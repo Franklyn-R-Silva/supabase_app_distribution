@@ -259,12 +259,14 @@ class UpdateGate extends StatefulWidget {
   /// updates: Android 12+ with "Install unknown apps" allowed), since a
   /// confirmation nobody asked for looks like a scam. Otherwise it only
   /// downloads, and the banner or the required screen says the update is
-  /// ready and waits for "Install". The banner shows the progress either way.
+  /// ready and waits for "Install"; when Android asks after all, the gate
+  /// drops that install and waits the same way. The banner shows the
+  /// progress either way.
   ///
-  /// An automatic update that fails for a reason other than the network, or
-  /// whose install comes back (Android asked after all), is not started again
-  /// by itself for that build until the app restarts; nor is one hidden with
-  /// "Not now".
+  /// A network failure stays quiet, as a failed check does, and the next check
+  /// tries again. Any other failure of an automatic update, or an install that
+  /// comes back, is shown and not started again by itself for that build until
+  /// the app restarts; nor is an update hidden with "Not now".
   final AutoUpdate autoUpdate;
 
   @override
@@ -547,18 +549,26 @@ class _UpdateGateState extends State<UpdateGate> {
         return;
       }
       if (mounted) setState(() => _step = UpdateStep.installing);
-      await d.install(apk);
+      await (auto ? installSilently(d, apk) : d.install(apk));
       // Back here: Android shows its own confirmation (a silent update ends
       // the process instead). Offer the button again in case it is cancelled.
       if (mounted) setState(() => _step = UpdateStep.idle);
+    } on NeedsConfirmation {
+      // Android would have asked after all: its confirmation waits for a tap.
+      if (mounted) {
+        setState(() {
+          _step = UpdateStep.idle;
+          _downloaded = true;
+        });
+      }
     } on Object catch (e) {
-      // The connection may be back by the next check; nothing else fixes
-      // itself, and a loop of failures teaches people to ignore them.
-      if (auto &&
-          e is UpdateException &&
-          (e.failure == UpdateFailure.network ||
-              e.failure == UpdateFailure.corrupted)) {
+      // Without signal, as a failed check: quiet, and tried again on the next
+      // one. Nothing else fixes itself, and a loop of failures (a download
+      // in full each time, for a wrong SHA-256) teaches people to ignore them.
+      if (auto && e is UpdateException && e.failure == UpdateFailure.network) {
         _autoStarted = null;
+        if (mounted) setState(() => _step = UpdateStep.idle);
+        return;
       }
       reportFailure(widget.distribution, release, e);
       if (mounted) {

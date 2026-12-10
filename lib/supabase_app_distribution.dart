@@ -9,8 +9,10 @@ export 'src/release_manifest.dart';
 export 'src/supabase_app_distribution.dart'
     hide
         canUpdateSilently,
+        installSilently,
         isNetworkMetered,
         lockHeartbeat,
+        NeedsConfirmation,
         reopenAnswer,
         reportFailure;
 export 'src/update_gate.dart';

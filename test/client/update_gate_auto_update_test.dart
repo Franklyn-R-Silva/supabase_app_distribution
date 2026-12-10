@@ -8,11 +8,26 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_app_distribution/src/supabase_app_distribution.dart'
+    show NeedsConfirmation;
 import 'package:supabase_app_distribution/supabase_app_distribution.dart';
 
 import 'fake_distribution.dart';
 
 const _plugin = MethodChannel('supabase_app_distribution');
+
+// Counts the failures the gate would report to the fleet view.
+class _Reporting extends FakeDistribution {
+  _Reporting(super.release, this.onAsked);
+
+  final void Function() onAsked;
+
+  @override
+  bool get reportCheckIns {
+    onAsked();
+    return false;
+  }
+}
 
 /// What the plugin answers about the network and the next install; `null`
 /// answers as a plugin without these calls.
@@ -161,7 +176,7 @@ void main() {
     expect(fake.downloads, [8, 8]);
   });
 
-  testWidgets('an install Android asked to confirm is not started again by '
+  testWidgets('an automatic install that comes back is not started again by '
       'itself', (tester) async {
     _device(tester, metered: false, silent: true);
     final fake = FakeDistribution(fakeRelease());
@@ -175,20 +190,67 @@ void main() {
     expect(fake.downloads, [8]);
   });
 
-  testWidgets('a download the network cut short starts again on the next '
-      'check', (tester) async {
+  testWidgets('when Android would ask to confirm, it waits for Install', (
+    tester,
+  ) async {
     _device(tester, metered: false, silent: true);
-    final fake = FakeDistribution(fakeRelease());
+    final fake = FakeDistribution(fakeRelease(minSupportedBuild: 8));
+    await _pump(tester, fake, AutoUpdate.unmetered);
+    await _downloaded(tester, fake);
+    fake.installing.completeError(const NeedsConfirmation());
+    await tester.pump();
+    expect(fake.installs, 1);
+    expect(find.text('Update required'), findsOneWidget);
+    expect(find.text('Install'), findsOneWidget);
+
+    fake.downloaded = true;
+    await backToForeground(tester);
+    expect(fake.downloads, [8]);
+    expect(fake.installs, 1);
+
+    await tester.tap(find.text('Install'));
+    await tester.pump();
+    await tester.pump();
+    expect(fake.installs, 2);
+  });
+
+  testWidgets('without signal it fails quietly, and tries again on the next '
+      'check', (tester) async {
+    _device(tester, metered: true, silent: true);
+    var checkIns = 0;
+    final fake = _Reporting(
+      fakeRelease(minSupportedBuild: 8),
+      () => checkIns++,
+    );
     await _pump(tester, fake, AutoUpdate.unmetered);
     fake.downloading.completeError(
       const UpdateException(UpdateFailure.network, 'Offline.'),
     );
     await tester.pump();
-    expect(find.text('Offline.'), findsOneWidget);
+    expect(find.text('Offline.'), findsNothing);
+    expect(find.text('Update'), findsOneWidget);
+    expect(checkIns, 0);
 
     fake.downloading = Completer();
     await backToForeground(tester);
     expect(fake.downloads, [8, 8]);
+  });
+
+  testWidgets('a corrupted download is not downloaded again by itself', (
+    tester,
+  ) async {
+    _device(tester, metered: true, silent: true);
+    final fake = FakeDistribution(fakeRelease(minSupportedBuild: 8));
+    await _pump(tester, fake, AutoUpdate.unmetered);
+    fake.downloading.completeError(
+      const UpdateException(UpdateFailure.corrupted, 'Incomplete.'),
+    );
+    await tester.pump();
+    expect(find.text('Incomplete.'), findsOneWidget);
+
+    fake.downloading = Completer();
+    await backToForeground(tester);
+    expect(fake.downloads, [8]);
   });
 
   testWidgets('a newer build starts by itself again', (tester) async {
