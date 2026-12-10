@@ -1077,3 +1077,23 @@ void reportFailure(
     // A fake in the app's own tests, with nothing to report with.
   }
 }
+
+/// Whether the device's network is metered, such as mobile data, or there is
+/// none, for `UpdateGate.autoUpdate`; package-internal, hidden from the
+/// export. `true` when the plugin cannot tell.
+Future<bool> isNetworkMetered() => _ask('isNetworkMetered', orElse: true);
+
+/// Whether Android will install the next update without its confirmation
+/// ("Silent updates" in docs/in-app-updates.md), for `UpdateGate.autoUpdate`;
+/// package-internal, hidden from the export. `false` when the plugin cannot
+/// tell.
+Future<bool> canUpdateSilently() => _ask('canUpdateSilently', orElse: false);
+
+Future<bool> _ask(String method, {required bool orElse}) async {
+  try {
+    return await SupabaseAppDistribution._channel.invokeMethod<bool>(method) ??
+        orElse;
+  } on Exception {
+    return orElse; // No plugin, as outside Android or in a widget test.
+  }
+}

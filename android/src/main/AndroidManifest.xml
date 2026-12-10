@@ -8,6 +8,9 @@
          A normal permission, granted at install. Remove it with
          tools:node="remove" in the app's manifest to always confirm. -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- UpdateGate.autoUpdate: whether the network is metered. A normal
+         permission, granted at install. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application>
         <!-- Not exported, so no other app can reach it: MY_PACKAGE_REPLACED

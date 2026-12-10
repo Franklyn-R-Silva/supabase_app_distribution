@@ -120,6 +120,20 @@ class UpdateTexts {
       e is UpdateException ? e.message : 'The update failed. Try again.';
 }
 
+/// When [UpdateGate] starts an update without a tap on "Update"; see
+/// [UpdateGate.autoUpdate].
+enum AutoUpdate {
+  /// Never: the user starts every update.
+  off,
+
+  /// On an unmetered network, such as Wi-Fi; on a metered one, such as mobile
+  /// data, an optional update waits for "Update".
+  unmetered,
+
+  /// On any network.
+  always,
+}
+
 /// Checks for updates and shows them, with no other code in the app.
 ///
 /// Put it in `MaterialApp.builder` so it covers every route:
@@ -147,6 +161,7 @@ class UpdateGate extends StatefulWidget {
     this.theme,
     this.checkEvery,
     this.listenForReleases = false,
+    this.autoUpdate = AutoUpdate.off,
   });
 
   /// Where the releases come from.
@@ -232,6 +247,26 @@ class UpdateGate extends StatefulWidget {
   /// `latest.json`.
   final bool listenForReleases;
 
+  /// Whether the gate starts an update by itself after a check, instead of
+  /// waiting for "Update"; [AutoUpdate.off] (the default) always waits.
+  ///
+  /// With [AutoUpdate.unmetered], an optional update starts on an unmetered
+  /// network, such as Wi-Fi, and waits for "Update" on a metered one, such as
+  /// mobile data; with [AutoUpdate.always], on any network. A required update
+  /// starts on any network with either.
+  ///
+  /// It installs by itself only when Android will not ask to confirm (silent
+  /// updates: Android 12+ with "Install unknown apps" allowed), since a
+  /// confirmation nobody asked for looks like a scam. Otherwise it only
+  /// downloads, and the banner or the required screen says the update is
+  /// ready and waits for "Install". The banner shows the progress either way.
+  ///
+  /// An automatic update that fails for a reason other than the network, or
+  /// whose install comes back (Android asked after all), is not started again
+  /// by itself for that build until the app restarts; nor is one hidden with
+  /// "Not now".
+  final AutoUpdate autoUpdate;
+
   @override
   State<UpdateGate> createState() => _UpdateGateState();
 }
@@ -314,6 +349,9 @@ class _UpdateGateState extends State<UpdateGate> {
   // The next check of checkEvery, if any.
   Timer? _timer;
 
+  // The build autoUpdate already started: not again by itself until a restart.
+  int? _autoStarted;
+
   // The release notices listened to, and the check a notice is waiting for.
   StreamSubscription<void>? _notices;
   Timer? _noticeCheck;
@@ -364,7 +402,30 @@ class _UpdateGateState extends State<UpdateGate> {
   Future<void> _check() => _checking ??= _run().whenComplete(() {
     _checking = null;
     _schedule();
+    // Not awaited: the check ends here, not with the update.
+    unawaited(_auto());
   });
+
+  // autoUpdate, after each check.
+  Future<void> _auto() async {
+    final release = _release;
+    if (!mounted ||
+        widget.autoUpdate == AutoUpdate.off ||
+        release == null ||
+        _inProgress ||
+        _autoStarted == release.build) {
+      return;
+    }
+    if (!_required &&
+        widget.autoUpdate == AutoUpdate.unmetered &&
+        await isNetworkMetered()) {
+      return;
+    }
+    final silent = await canUpdateSilently();
+    // Not silent, it waits for "Install", which a ready APK already does.
+    if ((!silent && _downloaded) || !mounted) return;
+    await _update(auto: true, install: silent);
+  }
 
   // After every check, so the interval counts from the end of the last one.
   void _schedule() {
@@ -441,7 +502,9 @@ class _UpdateGateState extends State<UpdateGate> {
     }
   }
 
-  Future<void> _update() async {
+  // [auto]: started by autoUpdate; without [install], it stops once the APK
+  // is downloaded and waits for "Install".
+  Future<void> _update({bool auto = false, bool install = true}) async {
     // The ready APK may have been replaced since, say by a background job with
     // a newer release's: check again rather than download the old one in full.
     final shown = _release;
@@ -465,6 +528,7 @@ class _UpdateGateState extends State<UpdateGate> {
         (!_required && _dismissedBuild == release.build)) {
       return;
     }
+    if (auto) _autoStarted = release.build;
     setState(() {
       // download() then only verifies the APK it already has.
       _step = _downloaded ? UpdateStep.installing : UpdateStep.downloading;
@@ -473,12 +537,29 @@ class _UpdateGateState extends State<UpdateGate> {
     try {
       final d = widget.distribution;
       final apk = await d.download(release, onProgress: _onProgress);
+      if (!install) {
+        if (mounted) {
+          setState(() {
+            _step = UpdateStep.idle;
+            _downloaded = true;
+          });
+        }
+        return;
+      }
       if (mounted) setState(() => _step = UpdateStep.installing);
       await d.install(apk);
       // Back here: Android shows its own confirmation (a silent update ends
       // the process instead). Offer the button again in case it is cancelled.
       if (mounted) setState(() => _step = UpdateStep.idle);
     } on Object catch (e) {
+      // The connection may be back by the next check; nothing else fixes
+      // itself, and a loop of failures teaches people to ignore them.
+      if (auto &&
+          e is UpdateException &&
+          (e.failure == UpdateFailure.network ||
+              e.failure == UpdateFailure.corrupted)) {
+        _autoStarted = null;
+      }
       reportFailure(widget.distribution, release, e);
       if (mounted) {
         setState(() {

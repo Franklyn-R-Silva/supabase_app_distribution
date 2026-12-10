@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New features
+
+- `UpdateGate(autoUpdate: AutoUpdate.unmetered)` starts an optional update without a tap on an unmetered network, such as Wi-Fi, and waits for "Update" on a metered one, such as mobile data; `AutoUpdate.always` starts it on any network, and with either a required update starts on any network. It installs by itself only when Android will not ask to confirm (a silent update: Android 12+, "Install unknown apps" allowed, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` kept, a recent enough `targetSdk`); otherwise it only downloads, and the banner or the required screen waits for "Install", since a confirmation that opens by itself looks like a scam. An automatic update that fails for a reason other than the network, or whose install comes back, is not started again by itself for that build until the app restarts. `AutoUpdate.off`, the default, keeps the tap. The plugin now declares `ACCESS_NETWORK_STATE`, a normal permission, to know whether the network is metered. docs/in-app-updates.md has an "Updating by itself" section (#122).
+
 ## 0.2.0
 
 Upgrading from 0.1.0: run `dart run supabase_app_distribution init` again and apply the new migrations, which staged rollouts, the fleet view and the tighter Storage policies need. If your tests implement the package's classes, read Breaking changes.

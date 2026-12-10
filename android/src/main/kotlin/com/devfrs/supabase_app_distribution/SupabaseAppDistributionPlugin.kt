@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -99,6 +100,8 @@ class SupabaseAppDistributionPlugin :
             "canReopenAfterUpdate" -> result.success(canReopenAfterUpdate())
             "openReopenSettings" -> openReopenSettings(result)
             "install" -> install(call.argument<String>("path"), result)
+            "isNetworkMetered" -> result.success(isNetworkMetered())
+            "canUpdateSilently" -> result.success(canUpdateSilently())
             else -> result.notImplemented()
         }
     }
@@ -159,6 +162,30 @@ class SupabaseAppDistributionPlugin :
             pendingSettings = null
             result.success(canRequestInstalls())
         }
+    }
+
+    // Metered too with no network, or when it cannot tell: asking costs a tap,
+    // guessing wrong costs someone's data plan.
+    private fun isNetworkMetered(): Boolean = runCatching {
+        (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
+    }.getOrDefault(true)
+
+    // The conditions of the class comment the app can see; the signing key is
+    // the publisher's to keep. The installed targetSdk stands for the update's.
+    private fun canUpdateSilently(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            canRequestInstalls() &&
+            declares(Manifest.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION) &&
+            context.applicationInfo.targetSdkVersion >= silentTargetSdkFloor()
+
+    // SessionParams.setRequireUserAction: 29 on Android 12, 30 on 13, 31 on
+    // 14, then two below the release (33 on 15, 34 on 16, 35 on 17).
+    // shortcut: assumes Android 18+ keeps that step; check each new release.
+    private fun silentTargetSdkFloor(): Int = when (val sdk = Build.VERSION.SDK_INT) {
+        Build.VERSION_CODES.S, Build.VERSION_CODES.S_V2 -> 29
+        Build.VERSION_CODES.TIRAMISU -> 30
+        Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> 31
+        else -> sdk - 2
     }
 
     // Android 10+ only: below it an app may open itself from the background.

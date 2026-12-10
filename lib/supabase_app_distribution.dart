@@ -7,6 +7,11 @@ library;
 
 export 'src/release_manifest.dart';
 export 'src/supabase_app_distribution.dart'
-    hide lockHeartbeat, reopenAnswer, reportFailure;
+    hide
+        canUpdateSilently,
+        isNetworkMetered,
+        lockHeartbeat,
+        reopenAnswer,
+        reportFailure;
 export 'src/update_gate.dart';
 export 'src/update_gate_theme.dart';
