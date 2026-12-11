@@ -4,15 +4,20 @@ Thanks for stopping by. supabase_app_distribution has one maintainer, so every
 bug report, question and pull request helps, and none of them has to be
 perfect: a two-line issue is enough to start.
 
-- **Something broke, you want a feature, or you have a question?**
+- **Something broke, or you want a feature?**
   [Open an issue](https://github.com/Franklyn-R-Silva/supabase_app_distribution/issues/new/choose).
-  Only "what happened" is required, and a blank issue is fine for a question.
+  Only "what happened" is required.
+- **A question, or not sure it is a bug?** Ask in
+  [Discussions](https://github.com/Franklyn-R-Silva/supabase_app_distribution/discussions/categories/q-a).
 - **Want to write code or docs?** Pick an issue labelled
   [`good first issue`](https://github.com/Franklyn-R-Silva/supabase_app_distribution/labels/good%20first%20issue)
   or [`help wanted`](https://github.com/Franklyn-R-Silva/supabase_app_distribution/labels/help%20wanted),
   and leave a comment saying you are on it so nobody duplicates the work. An
-  idea of your own is welcome too; for a large change, open an issue first so
-  we can agree on the shape before you spend the time.
+  idea of your own is welcome too.
+- **A small fix you'll make yourself?** No issue needed: open the pull request
+  directly and describe the problem in it.
+- **A new feature or a change to the public API?** Open an issue first, so we
+  can agree on the approach before you spend the time.
 
 Please be kind ([Code of Conduct](CODE_OF_CONDUCT.md)), and report security
 problems [privately](SECURITY.md), not in an issue.
@@ -244,12 +249,6 @@ Dependabot opens PRs monthly for the GitHub Actions and for the pub
 dependencies, each ecosystem grouped. Updates wait seven days after a release,
 so a hijacked one is usually pulled before it reaches a PR; security fixes come
 right away. They go through the same checks as anything else.
-
-## How I use AI
-
-- I use Claude Code to draft code, tests and docs.
-- I read and review every diff myself and run the tests before merging. Each PR
-  says where I checked it by hand, or that I didn't.
 
 ## License
 
