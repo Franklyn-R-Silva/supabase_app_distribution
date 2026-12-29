@@ -312,6 +312,7 @@ UpdateGate(
         percent == null ? 'Downloading…' : 'Downloading… $percent%',
     installing: 'Installing…',
     retry: 'Retry',
+    // To translate each cause, see "Without the widget".
     error: (e) => e is UpdateException ? e.message : 'Something went wrong.',
     // The prompt of askToReopen, also shown with builders.
     reopenTitle: 'Reopen after updates',
@@ -653,11 +654,55 @@ Failures are `UpdateException`s; `failure` says who can fix them:
 | `apkUnavailable` | The manifest points at an APK the server refuses (4xx) | Publish again |
 | `corrupted` | The download does not match the manifest | Try again |
 | `signatureMismatch` | The APK is signed with another key | Uninstall and install by hand |
-| `installFailed` | Android refused it before asking the user (storage, …), or the release has no APK for the device's processor | See the message |
+| `installFailed` | Android refused it before asking the user (storage, …), or the release has no APK for the device's processor | See `reason` below |
 
-`signatureMismatch` and `installFailed` come from a silent update or a
-session Android refused up front; after a confirmation, Android reports the
-failure itself.
+For `installFailed`, `reason` says why when the package knows, so the app can
+show its own text without reading the English `message`:
+
+| `InstallFailureReason` | Meaning | Next step |
+| --- | --- | --- |
+| `storage` | Not enough free storage | Free some space, then try again |
+| `incompatible` | The update does not run on this device, such as no APK for its processor | Ask for a version that supports it |
+| `developerNotVerified` | Android's developer verification refused it | Contact whoever publishes the app |
+| `blocked` | Something on the device, such as a policy or a verifier, refused it | Contact whoever manages the device or publishes the app |
+| `timeout` | The installer did not finish in time | Try again |
+| `null` | Any other cause | See `message` and `code` |
+
+`code` is what the installation failed with, for a log or a support request:
+`STATUS_2`, for example, is `STATUS_FAILURE_BLOCKED` of Android's
+[`PackageInstaller`](https://developer.android.com/reference/android/content/pm/PackageInstaller).
+It is `null` when Android gave none: the installer did not answer in 5 minutes,
+or `download` found no APK for the device's processor. In the app's language:
+
+```dart
+UpdateTexts(
+  error: (e) => switch (e) {
+    UpdateException(reason: InstallFailureReason.storage) =>
+      'Libere espaço no celular e tente de novo.',
+    UpdateException(reason: InstallFailureReason.blocked) =>
+      'O celular bloqueou a atualização. Chame o suporte.',
+    UpdateException(reason: InstallFailureReason.incompatible) =>
+      'Esta versão não funciona neste celular. Chame o suporte.',
+    UpdateException(reason: InstallFailureReason.developerNotVerified) =>
+      'O Android recusou o app. Avise quem o publica.',
+    UpdateException(failure: UpdateFailure.signatureMismatch) =>
+      'Este app foi assinado com outra chave. Chame o suporte.',
+    _ => 'Não foi possível atualizar. Tente de novo.',
+  },
+)
+```
+
+What the app cannot know:
+
+- **A failed first install.** The app is not on the device yet.
+- **What happens after Android's confirmation screen.** `signatureMismatch`,
+  and `installFailed` from Android, come from a silent update or a session
+  refused up front; after a confirmation, Android shows a cancel or a failure
+  itself.
+- **The exact culprit.** Android does not always say why it refused an
+  install: `blocked` does not tell a device policy from a verifier.
+- **A disk that fills up during the download.** That is a `network` failure
+  with no `reason`; `storage` covers the installation only.
 
 From 2027, certified devices refuse to update an app that is not registered
 by a verified developer (see

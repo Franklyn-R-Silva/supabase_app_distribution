@@ -964,7 +964,16 @@ void main() {
       // No APK for the device: refused before downloading anything.
       await expectLater(
         downloadedOn(['x86']),
-        fails(UpdateFailure.installFailed),
+        throwsA(
+          isA<UpdateException>()
+              .having((e) => e.failure, 'failure', UpdateFailure.installFailed)
+              .having(
+                (e) => e.reason,
+                'reason',
+                InstallFailureReason.incompatible,
+              )
+              .having((e) => e.code, 'code', isNull),
+        ),
       );
       expect(cache.listSync(), isEmpty);
       // A plugin that reports no ABI gets the top-level APK.
@@ -1397,6 +1406,94 @@ void main() {
       await expectLater(
         distribution.install(File('/a.apk')),
         says('The installation failed: INSTALL_FAILED_VERIFICATION_FAILURE'),
+      );
+    });
+
+    test('gives the reason and the code of a refused install', () async {
+      const failed = UpdateFailure.installFailed;
+      const incompatible = InstallFailureReason.incompatible;
+      const storage = InstallFailureReason.storage;
+      const mismatch = 'INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures';
+      for (final (code, message, failure, reason, says) in [
+        ('STATUS_6', null, failed, storage, 'not enough free storage'),
+        ('SESSION_FAILED', 'ENOSPC', failed, storage, 'free storage'),
+        // The specific text wins over the generic status.
+        ('STATUS_2', 'ENOSPC', failed, storage, 'free storage'),
+        ('STATUS_7', 'NO_MATCHING_ABIS', failed, incompatible, 'processor'),
+        // Not always the processor: Android's own message stays.
+        ('STATUS_7', 'OLDER_SDK', failed, incompatible, 'failed: OLDER_SDK'),
+        (
+          'DEVELOPER_VERIFICATION_2',
+          'Rejected',
+          failed,
+          InstallFailureReason.developerNotVerified,
+          'verified developer',
+        ),
+        ('DEVELOPER_VERIFICATION_1', 'Offline', failed, null, 'Offline'),
+        (
+          'STATUS_2',
+          'Raw text',
+          failed,
+          InstallFailureReason.blocked,
+          'This device blocked the update',
+        ),
+        // A verifier's refusal; any other abort stays unknown.
+        (
+          'STATUS_3',
+          'INSTALL_FAILED_VERIFICATION_FAILURE: Rejected',
+          failed,
+          InstallFailureReason.blocked,
+          'This device blocked the update',
+        ),
+        ('STATUS_3', 'Aborted', failed, null, 'failed: Aborted'),
+        ('STATUS_8', 'Slow', failed, InstallFailureReason.timeout, 'Slow'),
+        for (final code in ['STATUS_2', 'STATUS_5', 'STATUS_6', 'STATUS_7'])
+          (
+            code,
+            mismatch,
+            UpdateFailure.signatureMismatch,
+            null,
+            'another key',
+          ),
+        // A conflict alone must not tell the user to uninstall the app.
+        ('STATUS_5', 'Conflict', failed, null, 'failed: Conflict'),
+        ('STATUS_99', null, failed, null, 'failed: STATUS_99'),
+      ]) {
+        onInstall = (_) =>
+            throw PlatformException(code: code, message: message);
+        await expectLater(
+          distribution.install(File('/a.apk')),
+          throwsA(
+            isA<UpdateException>()
+                .having((e) => e.failure, 'failure', failure)
+                .having((e) => e.reason, 'reason', reason)
+                .having((e) => e.code, 'code', code)
+                .having((e) => e.message, 'message', contains(says)),
+          ),
+          reason: '$code $message',
+        );
+      }
+    });
+
+    testWidgets('gives up on an installer silent for 5 minutes', (
+      tester,
+    ) async {
+      onInstall = (_) => Completer<void>().future;
+      Object? error;
+      unawaited(
+        distribution
+            .install(File('/a.apk'))
+            .then((_) {}, onError: (Object e) => error = e),
+      );
+      await tester.pump(const Duration(minutes: 4));
+      expect(error, isNull);
+      await tester.pump(const Duration(minutes: 1));
+      expect(
+        error,
+        isA<UpdateException>()
+            .having((e) => e.failure, 'failure', UpdateFailure.installFailed)
+            .having((e) => e.reason, 'reason', InstallFailureReason.timeout)
+            .having((e) => e.code, 'code', isNull),
       );
     });
 
