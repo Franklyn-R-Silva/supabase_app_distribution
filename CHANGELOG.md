@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New features
+
+- `UpdateException.reason` says why an update was not installed (`InstallFailureReason`: `storage`, `incompatible`, `developerNotVerified`, `blocked` or `timeout`; `null` when unknown), so an app can show each cause in its own language instead of matching the English `message`; `UpdateException.code` keeps the installer's code, such as `STATUS_2`, for a log or a support request. An install Android reports as blocked (`STATUS_2`, or `STATUS_3` when a verifier refused it) or out of storage (`STATUS_6`) now has a readable `message` instead of the installer's raw text. `UpdateFailure` and the `failure` of each case are unchanged. Code that `implements UpdateException` must add the two fields. docs/in-app-updates.md, the failures section (#134).
+
 ## 0.4.0
 
 ### New features

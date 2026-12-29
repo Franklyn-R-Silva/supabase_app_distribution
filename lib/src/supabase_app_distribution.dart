@@ -32,20 +32,51 @@ enum UpdateFailure {
   /// app. The user has to uninstall it and install the new version by hand.
   signatureMismatch,
 
-  /// Android refused the installation for another reason, such as storage.
+  /// Android refused the installation for another reason, such as storage;
+  /// [UpdateException.reason] says which, when known.
   installFailed,
+}
+
+/// Why an update was not installed, for an app that shows its own text for
+/// each cause. More may be added: end a `switch` on it with a default case.
+enum InstallFailureReason {
+  /// Not enough free storage: free some space, then try again.
+  storage,
+
+  /// The update does not run on this device, such as a release with no APK
+  /// for its processor. Trying again does not help.
+  incompatible,
+
+  /// Android's developer verification refused it. Only whoever publishes the
+  /// app can fix it.
+  developerNotVerified,
+
+  /// Something on the device, such as a policy or a verifier, refused it.
+  /// Android does not say which.
+  blocked,
+
+  /// The installer did not finish in time: trying again can work.
+  timeout,
 }
 
 /// A failure of [SupabaseAppDistribution]; [failure] says who can fix it.
 class UpdateException implements Exception {
   /// Creates an exception.
-  const UpdateException(this.failure, this.message);
+  const UpdateException(this.failure, this.message, {this.reason, this.code});
 
   /// What went wrong.
   final UpdateFailure failure;
 
   /// An English sentence for the user, saying what to do next.
   final String message;
+
+  /// Why the update was not installed, when known; `null` otherwise.
+  final InstallFailureReason? reason;
+
+  /// The code the installation failed with, such as `STATUS_2` (Android's
+  /// `PackageInstaller.STATUS_FAILURE_BLOCKED`), for a log or a support
+  /// request; `null` when Android gave none.
+  final String? code;
 
   @override
   String toString() => 'UpdateException(${failure.name}): $message';
@@ -489,7 +520,11 @@ class SupabaseAppDistribution {
     if (release.apks.isNotEmpty &&
         abis.isNotEmpty &&
         !abis.any(release.apks.containsKey)) {
-      throw const UpdateException(UpdateFailure.installFailed, _noAbi);
+      throw const UpdateException(
+        UpdateFailure.installFailed,
+        _noAbi,
+        reason: InstallFailureReason.incompatible,
+      );
     }
     // It names the part file, so it has to be a plain digest.
     if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(release.sha256)) {
@@ -825,6 +860,7 @@ class SupabaseAppDistribution {
       throw const UpdateException(
         UpdateFailure.installFailed,
         'The installer did not answer. Try again.',
+        reason: InstallFailureReason.timeout,
       );
     } on PlatformException catch (e) {
       if (e.code == 'NEEDS_CONFIRMATION' || e.code == 'IN_USE') {
@@ -834,25 +870,34 @@ class SupabaseAppDistribution {
       // The code is stable across Android versions; the sentence around it
       // is not.
       if (text.contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE')) {
-        throw const UpdateException(
+        throw UpdateException(
           UpdateFailure.signatureMismatch,
           'The update is signed with another key, so it cannot replace the '
           'installed app. Uninstall the app and install the new version by '
           'hand; updates work again after that.',
+          code: e.code,
         );
       }
       // An APK for another processor: the release has no APK for this device.
       if (text.contains('NO_MATCHING_ABIS')) {
-        throw const UpdateException(UpdateFailure.installFailed, _noAbi);
+        throw UpdateException(
+          UpdateFailure.installFailed,
+          _noAbi,
+          reason: InstallFailureReason.incompatible,
+          code: e.code,
+        );
       }
       // Android's verdict, or a full disk while the APK is copied into the
       // installer's session ("Failed to allocate 1234 because only ...").
-      if (RegExp(
-        r'INSUFFICIENT_STORAGE|ENOSPC|allocate \d|Failed to free',
-      ).hasMatch(text)) {
-        throw const UpdateException(
+      if (e.code == 'STATUS_6' ||
+          RegExp(
+            r'INSUFFICIENT_STORAGE|ENOSPC|allocate \d|Failed to free',
+          ).hasMatch(text)) {
+        throw UpdateException(
           UpdateFailure.installFailed,
           'There is not enough free storage to install the update.',
+          reason: InstallFailureReason.storage,
+          code: e.code,
         );
       }
       // Android's developer verification refused it: the plugin appends
@@ -860,15 +905,38 @@ class SupabaseAppDistribution {
       // DEVELOPER_BLOCKED. Other reasons reach the app through Android's
       // own screen, not here.
       if (e.code == 'DEVELOPER_VERIFICATION_2') {
-        throw const UpdateException(
+        throw UpdateException(
           UpdateFailure.installFailed,
           'Android blocked the update because the app is not registered by a '
           'verified developer. Contact whoever publishes it.',
+          reason: InstallFailureReason.developerNotVerified,
+          code: e.code,
         );
       }
+      // Android files a verifier's refusal under STATUS_3 (aborted), not 2.
+      // Neither says what blocked it, so neither does the message.
+      if (e.code == 'STATUS_2' ||
+          (e.code == 'STATUS_3' &&
+              text.contains('INSTALL_FAILED_VERIFICATION_FAILURE'))) {
+        throw UpdateException(
+          UpdateFailure.installFailed,
+          'This device blocked the update. Contact whoever manages the device '
+          'or publishes the app.',
+          reason: InstallFailureReason.blocked,
+          code: e.code,
+        );
+      }
+      // Not STATUS_5 (a conflict): it has other causes than the signing key,
+      // whose message tells the user to uninstall the app and lose its data.
       throw UpdateException(
         UpdateFailure.installFailed,
         'The installation failed: ${e.message ?? e.code}',
+        reason: switch (e.code) {
+          'STATUS_7' => InstallFailureReason.incompatible,
+          'STATUS_8' => InstallFailureReason.timeout,
+          _ => null,
+        },
+        code: e.code,
       );
     }
   }
